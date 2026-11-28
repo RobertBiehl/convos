@@ -5,6 +5,7 @@
   --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
   --mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
   --r: 8px; --ease: cubic-bezier(.2,.8,.2,1); --spring: cubic-bezier(.34,1.56,.64,1);
+  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
   color-scheme: dark;
 }
 @media (prefers-color-scheme: light) {
@@ -12,10 +13,12 @@
     --bg: #f6f7f9; --panel: #ffffff; --panel2: #f9fafb; --raise: #ffffff; --hover: #f0f2f5; --line: #e5e8ec; --line2: #d6dae0;
     --text: #15181d; --dim: #5a6270; --faint: #9199a6; --accent: #3d6ef5; --accent-bg: rgba(61,110,245,.09); --kbd: #f3f4f6;
     --planned: #7b8494; --working: #1a8fe0; --input: #d98a00; --blocked: #e06a24; --failed: #e0384b; --done: #16a36b; --skipped: #9aa1ac; --idle: #9aa1ac; --closed: #b3b9c2;
+    --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600; --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
     color-scheme: light;
   }
 }
 :root[data-theme="light"] {
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600; --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
   --bg: #f6f7f9; --panel: #ffffff; --panel2: #f9fafb; --raise: #ffffff; --hover: #f0f2f5; --line: #e5e8ec; --line2: #d6dae0;
   --text: #15181d; --dim: #5a6270; --faint: #9199a6; --accent: #3d6ef5; --accent-bg: rgba(61,110,245,.09); --kbd: #f3f4f6;
   --planned: #7b8494; --working: #1a8fe0; --input: #d98a00; --blocked: #e06a24; --failed: #e0384b; --done: #16a36b; --skipped: #9aa1ac; --idle: #9aa1ac; --closed: #b3b9c2;
@@ -387,6 +390,18 @@ button.badge { cursor: pointer; }
 .md table { border-collapse: collapse; margin: .5em 0; display: block; overflow-x: auto; }
 .md td, .md th { border: 1px solid var(--line); padding: 4px 9px; text-align: left; vertical-align: top; }
 .md th { background: var(--panel2); font-weight: 600; }
+.chart { position: relative; margin: .6em 0; max-width: 720px; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; cursor: crosshair; }
+.chart .grid { stroke: var(--line); stroke-width: 1; } .chart .axis { stroke: var(--line2); stroke-width: 1; }
+.chart .tick { fill: var(--faint); font: 10.5px var(--sans); font-variant-numeric: tabular-nums; } .chart .end { fill: var(--dim); font: 11px var(--sans); }
+.chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .xh { stroke: var(--line2); stroke-width: 1; visibility: hidden; } .chart .dot { stroke: var(--panel); stroke-width: 2; visibility: hidden; }
+.chart.on .xh, .chart.on .dot { visibility: visible; }
+.clegend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 4px; color: var(--dim); font-size: 11.5px; }
+.clegend i, .ctip i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; } .clegend .more { color: var(--faint); }
+.ctip { position: absolute; z-index: 5; pointer-events: none; min-width: 120px; padding: 6px 9px; border-radius: 8px; background: var(--raise); border: 1px solid var(--line2); box-shadow: 0 8px 24px rgba(0,0,0,.25); font-size: 11.5px; }
+.ctip b { display: block; margin-bottom: 3px; font-weight: 600; } .ctip div { display: flex; align-items: center; } .ctip span { margin-left: auto; padding-left: 12px; font: 11px var(--mono); }
+.ctable summary { cursor: pointer; color: var(--faint); font-size: 11px; margin-top: 2px; } .ctable table { font-size: 11px; }
 
 /* overlays */
 .scrim { position: fixed; inset: 0; background: rgba(5,7,10,.55); backdrop-filter: blur(3px); z-index: 50; display: grid; place-items: start center; padding-top: 9vh; animation: fade .18s ease; }

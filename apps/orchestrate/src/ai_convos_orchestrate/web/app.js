@@ -91,7 +91,7 @@ function md(src) {
   const flush = () => { if (para.length) out.push(`<p>${inline(para.join("\n")).replace(/\n/g, "<br>")}</p>`); para = []; if (list) out.push(`</${list}>`); list = null; };
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
-    if (l.startsWith("```")) { flush(); const body = []; while (++i < lines.length && !lines[i].startsWith("```")) body.push(lines[i]); out.push(`<pre><code>${esc(body.join("\n"))}</code></pre>`); continue; }
+    if (l.startsWith("```")) { flush(); const body = []; while (++i < lines.length && !lines[i].startsWith("```")) body.push(lines[i]); out.push(/^```\s*chart\b/.test(l) ? chart(body, l.slice(3)) : `<pre><code>${esc(body.join("\n"))}</code></pre>`); continue; }
     let m;
     if ((m = l.match(/^(#{1,4})\s+(.*)/))) { flush(); out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); continue; }
     if ((m = l.match(/^\s*([-*]|\d+\.)\s+(.*)/))) { const kind = /\d/.test(m[1]) ? "ol" : "ul"; if (para.length) { const p = para; para = []; out.push(`<p>${inline(p.join("\n"))}</p>`); } if (list !== kind) { if (list) out.push(`</${list}>`); out.push(`<${kind}>`); list = kind; } out.push(`<li>${inline(m[2])}</li>`); continue; }
@@ -109,6 +109,55 @@ function md(src) {
   flush();
   return refs(out.join(""));
 }
+
+// ```chart [log] fence: CSV, x in the first column, up to 8 numeric series -> SVG line chart with legend, end labels, hover readout, table view
+const CW = 640, CH = 210, fmt = (v) => Math.abs(v) >= 1e5 || (v && Math.abs(v) < 1e-3) ? v.toExponential(1) : +v.toPrecision(4) + "";
+function ticks(lo, hi, log) {
+  if (log) { const e = []; for (let k = Math.floor(lo); k <= Math.ceil(hi); k++) for (const m of hi - lo < 2.5 ? [1, 2, 5] : [1]) if (k + Math.log10(m) >= lo - 1e-9 && k + Math.log10(m) <= hi + 1e-9) e.push(k + Math.log10(m)); return e.length > 6 ? e.filter((_, i) => i % Math.ceil(e.length / 6) === 0) : e.length ? e : [lo, hi]; }
+  const unit = 10 ** Math.floor(Math.log10(hi - lo)), step = [0.1, 0.2, 0.5, 1, 2, 5, 10].map((m) => m * unit).find((st) => (hi - lo) / st <= 6), out = [];
+  for (let t = Math.ceil(lo / step) * step; t <= hi + step * 1e-9; t += step) out.push(+t.toPrecision(12));
+  return out;
+}
+function chart(body, info) {
+  const rows = body.filter((l) => l.trim()).map((l) => l.split(",").map((c) => c.trim())), raw = `<pre><code>${esc(body.join("\n"))}</code></pre>`;
+  if (rows.length < 2 || rows[0].length < 2) return raw;
+  const log = /\blog\b/.test(info), [head, ...data] = rows, names = head.slice(1, 9), num = data.every((r) => r[0] !== "" && isFinite(r[0]));
+  const val = (c) => c === undefined || c === "" || !isFinite(c) || (log && +c <= 0) ? null : log ? Math.log10(+c) : +c;
+  const ys = names.map((_, k) => data.map((r) => val(r[k + 1]))), all = ys.flat().filter((v) => v !== null), X = data.map((r, i) => num ? +r[0] : i);
+  if (!all.length) return raw;
+  let lo = Math.min(...all), hi = Math.max(...all), x0 = Math.min(...X), x1 = Math.max(...X);
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const yt = ticks(lo, hi, log), multi = names.length > 1, L = 50, R = CW - (multi && names.length <= 4 ? 96 : 14), T = 8, B = CH - 24;
+  const px = (x) => L + (x - x0) / (x1 - x0 || 1) * (R - L), py = (v) => B - (v - lo) / (hi - lo) * (B - T);
+  const path = (vs) => vs.map((v, i) => v === null ? "" : `${i && vs[i - 1] !== null ? "L" : "M"}${px(X[i]).toFixed(1)} ${py(v).toFixed(1)}`).join("");
+  const xt = num ? ticks(x0, x1, false).map((t) => [px(t), fmt(t)]) : [...new Set([0, ...[1, 2, 3, 4].map((k) => Math.round(k * (data.length - 1) / 5)), data.length - 1])].map((i) => [px(i), data[i][0]]);
+  const ends = names.map((n, k) => [n, ys[k].findLast((v) => v !== null), k]).filter(([, v]) => v !== undefined).map(([n, v, k]) => [n, py(v), k]).sort((a, b) => a[1] - b[1]);
+  ends.forEach((e, j) => { if (j && e[1] - ends[j - 1][1] < 12) e[1] = ends[j - 1][1] + 12; });
+  const svg = `<svg viewBox="0 0 ${CW} ${CH}" role="img" aria-label="${esc(names.join(", "))} by ${esc(head[0])}">`
+    + yt.map((t) => `<line class="grid" x1="${L}" x2="${R}" y1="${py(t)}" y2="${py(t)}"/><text class="tick" x="${L - 6}" y="${py(t) + 3.5}" text-anchor="end">${esc(fmt(log ? 10 ** t : t))}</text>`).join("")
+    + `<line class="axis" x1="${L}" x2="${R}" y1="${B}" y2="${B}"/>` + xt.map(([x, t]) => `<text class="tick" x="${x}" y="${B + 15}" text-anchor="middle">${esc(String(t))}</text>`).join("")
+    + ys.map((vs, k) => `<path class="line" d="${path(vs)}" stroke="var(--series-${k + 1})"/>`).join("")
+    + (multi && names.length <= 4 ? ends.map(([n, y]) => `<text class="end" x="${R + 6}" y="${y + 3.5}">${esc(n)}</text>`).join("") : "")
+    + `<line class="xh" x1="0" x2="0" y1="${T}" y2="${B}"/>` + names.map((_, k) => `<circle class="dot" r="4" cx="0" cy="0" fill="var(--series-${k + 1})"/>`).join("") + "</svg>";
+  const hover = esc(JSON.stringify({ xn: head[0], x: data.map((r) => r[0]), px: X.map(px), s: names.map((n, k) => [n, data.map((r) => r[k + 1] ?? ""), ys[k].map((v) => v === null ? null : py(v))]) }));
+  const legend = `<div class="clegend">${names.map((n, k) => `<span>${multi ? `<i style="background:var(--series-${k + 1})"></i>` : ""}${esc(n)}</span>`).join("")}${head.length > 9 ? `<span class="more">+${head.length - 9} more in the table</span>` : ""}${log ? '<span class="more">log scale</span>' : ""}</div>`;
+  const table = `<details class="ctable"><summary>Table</summary><table><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${data.map((r) => `<tr>${head.map((_, k) => `<td>${esc(r[k] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></details>`;
+  return `<div class="chart" data-chart="${hover}">${legend}${svg}<div class="ctip" hidden></div>${table}</div>`;
+}
+document.addEventListener("pointermove", (e) => {
+  const c = e.target.closest?.(".chart svg")?.parentNode;
+  document.querySelectorAll(".chart.on").forEach((o) => o !== c && (o.classList.remove("on"), o.querySelector(".ctip").hidden = true));
+  if (!c) return;
+  const d = c._d ||= JSON.parse(c.dataset.chart), svg = c.querySelector("svg"), r = svg.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * CW;
+  const i = d.px.reduce((b, p, j) => Math.abs(p - x) < Math.abs(d.px[b] - x) ? j : b, 0), tip = c.querySelector(".ctip");
+  c.classList.add("on");
+  svg.querySelector(".xh").setAttribute("transform", `translate(${d.px[i]} 0)`);
+  svg.querySelectorAll(".dot").forEach((dot, k) => { const y = d.s[k][2][i]; dot.style.display = y === null ? "none" : ""; if (y !== null) dot.setAttribute("transform", `translate(${d.px[i]} ${y})`); });
+  tip.innerHTML = `<b>${esc(d.xn)} ${esc(d.x[i])}</b>` + d.s.map(([n, v], k) => `<div>${d.s.length > 1 ? `<i style="background:var(--series-${k + 1})"></i>` : ""}${esc(n)}<span>${esc(v[i] || "-")}</span></div>`).join("");
+  tip.hidden = false;
+  const box = c.getBoundingClientRect(), at = r.left - box.left + d.px[i] / CW * r.width, w = tip.offsetWidth;
+  tip.style.left = `${at + 14 + w > box.width ? at - 14 - w : at + 14}px`; tip.style.top = `${r.top - box.top + 6}px`;
+});
 
 // references: i3 row, a2 result, q1 question, c5 comment, o… session, o…:i3 something in another session. Only ids that exist become links.
 const REF = /(^|[^\w/#:.=?&-])(?:(o[0-9a-f]{11})(?::([icqa][1-9]\d*))?|([icqa][1-9]\d*))(?![\w-])/g;
@@ -129,7 +178,7 @@ const refLink = (sid, id, text, cls = "ref") => { const label = sid && refTarget
 function refs(text) {
   let skip = 0;
   return text.split(/(<[^>]+>)/g).map((p) => {
-    if (p.startsWith("<")) { if (/^<(a|code)[\s>]/.test(p)) skip++; else if (/^<\/(a|code)>/.test(p)) skip--; return p; }
+    if (p.startsWith("<")) { if (/^<(a|code|svg)[\s>]/.test(p)) skip++; else if (/^<\/(a|code|svg)>/.test(p)) skip--; return p; }
     return skip ? p : p.replace(REF, (m, pre, sid, sub, local) => { const link = refLink(sid || S.cur, sid ? sub : local); return link ? pre + link : m; });
   }).join("");
 }

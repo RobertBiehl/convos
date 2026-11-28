@@ -140,6 +140,18 @@ with one click instead of a path they copy into a terminal: `attach --open build
 for an app, or `attach --run "make demo" --on i4` for a command. Then name the result in your `need`
 (`need "Play-test build 9 (a12)" --on i4`), so its button sits on the request.
 
+Numbers that change over a run (loss, accuracy, latency per build) read better as a chart than a table.
+Any markdown (a row's description, a markdown result) can carry a `chart` fence: CSV with the x
+column first and up to 8 numeric series. Add `log` after `chart` for a log y-axis. Empty cells are gaps.
+The IDE draws a line chart with a legend, a hover readout, and the table one click away.
+
+```chart log
+step,train_loss,val_loss
+0,2.31,2.40
+500,1.12,1.25
+1000,0.84,0.97
+```
+
 A row shows its results on one line, newest first, so keep each row to a handful. A newer version of a
 result (a revised design, a re-run measurement) replaces the old one: `attach design-v2.md --on i4 --replaces a7`.
 The old one leaves the row, and its id leads to the new one. Work that keeps producing results belongs in
