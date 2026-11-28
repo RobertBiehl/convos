@@ -166,7 +166,7 @@ def queued(s):
     """Words given to an Antigravity agent that still wait in its input queue: given after the last word its transcript shows it
     took, and not taken. Cutting its turn short drops them, so the agent after it gets them again."""
     heard = transcripts.arrived(s["session"]) or frozenset()
-    given = [w for w in store.pending(s, again={*s["comments"], *s["asks"]}) if w["delivered"]]
+    given = [w for w in store.pending(s, again={*s["comments"], *s["asks"]}) if w["delivered"] and not (w["type"] == "comment" and w["actor"] == "agent")]
     since = max((w["delivered"] for w in given if w["id"] in heard), default="")
     return [w for w in given if w["id"] not in heard and w["delivered"] > since]
 
