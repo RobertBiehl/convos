@@ -155,6 +155,27 @@ OPEN = ("working", "idle", "starting")
 LATE = 120  # seconds a Claude Code agent has to log taking the user's words from its stdin (it does within a second)
 BYPASS = "changed this session's permission"  # why an agent restarts into bypassPermissions; also told to it mid-turn
 
+# Antigravity reads its stdin only between turns, and one turn can chain schedule waits for hours: words for a busy one cut its
+# turn short instead, at once in a schedule wait, otherwise once the tool call it runs ends. Interrupted, it saves the turn and
+# exits; it then continues on its conversation, with the words and what the cut stopped. The cut wait's timer does not fire.
+def step(su, at): return (su["step_type"], su.get("tool_name"), su["state"], at, (su.get("tool_info") or {}).get("parameters") or {})
+
+def cuttable(p): return not ((st := p.get("step")) and st[0] == "tool" and st[2] == "ACTIVE" and st[1] != "schedule")
+
+def queued(s):
+    """Words given to an Antigravity agent that still wait in its input queue: given after the last word its transcript shows it
+    took, and not taken. Cutting its turn short drops them, so the agent after it gets them again."""
+    heard = transcripts.arrived(s["session"]) or frozenset()
+    given = [w for w in store.pending(s, again={*s["comments"], *s["asks"]}) if w["delivered"]]
+    since = max((w["delivered"] for w in given if w["id"] in heard), default="")
+    return [w for w in given if w["id"] not in heard and w["delivered"] > since]
+
+def cut_note(st, why):
+    kind, tool, state, at, args = st or (None, None, None, 0, {})
+    gone = int(time.time() - at)
+    waited = f" Your schedule wait ({args.get('DurationSeconds')} s, prompt {str(args.get('Prompt', ''))[:200]!r}) stopped after {gone} s and will not fire; schedule the remaining {max(0, int(args.get('DurationSeconds') or 0) - gone)} s again if you still need it." if tool == "schedule" and state == "ACTIVE" else ""
+    return f"[orchestrate] {f'The user {why}, and ' if why else ''}orchestrate cut your turn short so you get the user's words now: Antigravity takes them only between turns.{waited} Answer them first, then continue where you left off."
+
 class Unreachable(ValueError): pass
 class Busy(Unreachable): pass  # a turn-based agent is mid-turn: words wait and start its next turn
 
@@ -240,7 +261,7 @@ def command(sid, meta, resume):
             "--append-system-prompt", preamble(sid, meta),
             "--mcp-config", json.dumps(mcp), "--permission-prompt-tool", "mcp__orchestrate__permission"]
 
-def start(sid, text=None):
+def start(sid, text=None, cut=False):
     """Start (or resume) a managed session's agent; optionally give it the user's words. A turn-based agent in the middle of
     a turn raises Busy: the words wait and start its next turn."""
     with lock(sid):
@@ -261,6 +282,11 @@ def start(sid, text=None):
         if PROCS[sid]["stdin"] is None:
             if text: raise Busy("A turn is running; your words start the next one")
             return
+        # an agent whose turn is being cut short exits and is started again; the words go to that one
+        if text and PROCS[sid].get("provider") == "antigravity" and (PROCS[sid]["busy"] or PROCS[sid].get("cutting")):
+            # only the user's words cut a turn short; orchestrate's notices wait for it to end
+            PROCS[sid]["cut"] = PROCS[sid].get("cut") or cut
+            raise Busy("Antigravity takes words only between turns; " + ("orchestrate cuts its turn short at its next step to give them" if cut else "they go out once its turn ends"))
         if text: send(sid, f"{preamble(sid, meta)}\n\n{text}" if first else text)
 
 def turn(sid, s, text):
@@ -329,6 +355,8 @@ def adopt(sid, s, pids):
         tail = f.read()
     whole = tail[:tail.rfind(b"\n")+1]
     last = next((e for line in reversed(whole.splitlines()) if (e := event(line))), {})
+    # the step an Antigravity agent is in, as of the last line it wrote
+    now = next((step(e["step_update"], out.stat().st_mtime) for line in reversed(whole.splitlines()) if (e := event(line)) and e.get("event") == "step_update"), None)
     # still in the turn the last server gave it, unless a turn has ended since
     busy = rt.get("state") == "working" and last.get("type") != "result" and last.get("event") != "result"
     try: hold(sid, pids[0], None, size-len(tail)+len(whole), busy)
@@ -337,7 +365,8 @@ def adopt(sid, s, pids):
     cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pids[0])], capture_output=True, text=True).stdout
     prov = s["session"]["provider"]
     if prov == "antigravity":
-        PROCS[sid].update(provider=prov, version=antigravity_version())
+        # the user's words a previous server gave it mid-turn still wait in its queue: they cut the turn short too
+        PROCS[sid].update(provider=prov, version=antigravity_version(), step=now, cut=busy and any(w["actor"] == "user" or w["type"] in ("answer", "dismissed") for w in queued(s)))
     else:
         # the Claude Code it runs is named in the first turn it reported; one that has not had a turn yet stays unknown
         with out.open("rb") as f: head = f.read(1 << 20)
@@ -365,10 +394,15 @@ def read(sid, p, offset):
                     set_runtime(sid, "idle", started=True, pid=p["pid"], cost=e.get("total_cost_usd"), turns=e.get("num_turns"))
                 if e and e.get("event") == "init" and (cid := e.get("conversation_id") or (e.get("init") or {}).get("conversation_id")) and store.load(sid)["session"].get("provider_session") != cid:
                     store.emit(sid, "meta", "orchestrate", changes=dict(provider_session=cid))
+                if e and e.get("event") == "step_update": p["step"] = step(e["step_update"], time.time())
                 if e and e.get("event") == "result":
                     p["busy"] = False
                     res = e.get("result") or {}
                     set_runtime(sid, "idle", started=True, pid=p["pid"], turns=res.get("num_turns"))
+                    # words that waited for an Antigravity turn to end (or for a cut that had not come due) go out now
+                    if p.get("provider") == "antigravity" and not p.get("cutting"):
+                        p.pop("cut", None)
+                        once(f"deliver {sid}", deliver, sid)
                 # an agent launched before agents could be switched into bypassPermissions takes it only by starting again
                 if e and e.get("type") == "control_response" and e["response"].get("error_code") == "bypass_not_launched": p["bypassable"] = False
                 # Codex names its thread when the first turn starts; later turns resume it
@@ -377,8 +411,10 @@ def read(sid, p, offset):
             f.seek(-len(line), os.SEEK_CUR)
             # only bypassPermissions makes a waiting permission prompt moot, and an agent deaf to the user has no turn worth waiting
             # for; any other restart waits for the turn to end
-            if p.get("relaunch") and not done and (not p["busy"] or p.get("deaf") or p["relaunch"] == BYPASS and asking(sid, p)):
-                threading.Thread(target=relaunch, args=(sid, p, p.pop("relaunch")), daemon=True).start()
+            due = p.get("relaunch") and (not p["busy"] or p.get("deaf") or p["relaunch"] == BYPASS and asking(sid, p))
+            if (due or p.get("cut") and p["busy"] and cuttable(p)) and not done:
+                p["cutting"] = p.pop("cut", None)
+                threading.Thread(target=relaunch, args=(sid, p, p.pop("relaunch", None)), daemon=True).start()
             if done: break
             time.sleep(0.25)
     code = p["proc"].wait() if p["proc"] else None
@@ -390,7 +426,7 @@ def read(sid, p, offset):
         if store.pending(store.load(sid)): once(f"deliver {sid}", deliver, sid)
         return
     if p["stdin"]: p["outbox"].put(None)
-    set_runtime(sid, "stopped" if code in (None, 0, -signal.SIGTERM, -signal.SIGINT, 128+signal.SIGTERM, 128+signal.SIGINT) else "failed", started=True, **({} if code is None else dict(code=code)))
+    set_runtime(sid, "stopped" if p.get("cutting") or code in (None, 0, -signal.SIGTERM, -signal.SIGINT, 128+signal.SIGTERM, 128+signal.SIGINT) else "failed", started=True, **({} if code is None else dict(code=code)))
 
 def permit(sid, mode, confirmed=False):
     """Change a started session's permission. Codex and Muse take it with their next turn; a live Claude Code agent switches at
@@ -481,9 +517,19 @@ def relaunch(sid, p, why):
     while it waits on a permission prompt (for bypassPermissions), which then goes away and the agent is told to go on. Words
     the old agent was given but never showed in its transcript go to the new one again."""
     mid, waiting, deaf = p["busy"] and not p.get("deaf"), [a["id"] for a in store.open_asks(store.load(sid)) if a["kind"] == "permission"], p.get("deaf")
-    stop(sid)
+    if cut := p.get("cutting"):
+        lost = [w["id"] for w in queued(store.load(sid))]
+        os.kill(p["pid"], signal.SIGINT)  # Antigravity ends the turn as interrupted, saves it and exits
+        for _ in range(60):
+            if not running(p): break
+            time.sleep(0.25)
+    if running(p): stop(sid)
     p["reader"].join(15)
     for ask in waiting: store.emit(sid, "cancel", "orchestrate", ask=ask)
+    if cut:
+        start(sid)
+        if deliver(sid, lost, lead=cut_note(p.get("step"), why)) != "stdin": start(sid, f"{cut_note(p.get('step'), why)} (The words wait; you get them shortly.)")
+        return
     start(sid, f"[orchestrate] The user {why}, which restarted you in the middle of your turn;{' the tool call that waited for approval did not run.' if waiting else ''} Continue where you left off." if mid else None)
     if deaf: deliver(sid, deaf)
 
@@ -622,19 +668,19 @@ def message(s, found):
 
 DELIVERING = collections.defaultdict(threading.Lock)
 
-def deliver(sid, again=()):
+def deliver(sid, again=(), lead=None):
     """Route undelivered user words to the session exactly once, with again the ids to give once more (to a restarted agent whose
     predecessor never showed them). Returns the channel used, or 'pending' when the agent must pull."""
     with DELIVERING[sid]:
         s = store.load(sid)
         if not (found := store.pending(s, again=set(again))): return None
-        text, meta = message(s, found), s["session"]
+        text, meta = (f"{lead}\n\n" if lead else "") + message(s, found), s["session"]
         ids = [p["id"] for p in found]
         # an agent stopped by its usage limit cannot act on them; they go out once the limit resets
         if transcripts.holding(meta): return wait(sid, ids, "its usage limit has not reset")
         if meta["origin"] == "gui":
             at = time.time()
-            try: start(sid, text)
+            try: start(sid, text, cut=any(w["actor"] == "user" or w["type"] in ("answer", "dismissed") for w in found))
             except Unreachable as error: return wait(sid, ids, str(error))
             route = "stdin"
         elif not (route := channels.push(sid, meta, text)): return wait(sid, ids, "its terminal agent cannot be reached")

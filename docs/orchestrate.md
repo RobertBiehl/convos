@@ -146,6 +146,15 @@ available channel. Whatever cannot be pushed stays pending for `inbox`.
 | Joined Claude Code | the session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), recorded by the agent's own CLI calls |
 | Joined Codex | `codex queue --thread ID --message TEXT`; the thread takes it at its next turn, and the comment shows *queued in Codex* until then. Orchestrate also gets the thread that turn: a thread collab runs as a managed worker gets a collab wake (one turn with collab's own model and sandbox), and an interactive thread (started by the Codex TUI) is resumed by Codex's local daemon (`codex queue --resume`, after `codex app-server daemon start`). A thread another program drives with `codex exec` is not resumed, because the daemon keeps a resumed thread's write lock and would lock that program out; its messages wait for its next turn |
 
+**Antigravity mid-turn.** Antigravity reads its stdin only between turns, even with `queuedMessages`
+set to `send-immediately`, and one turn can chain `schedule` waits for hours. So orchestrate holds your
+words for a busy Antigravity agent and cuts its turn short instead: at once while it waits in `schedule`,
+otherwise as soon as the tool call it runs ends. It interrupts the agent (`SIGINT`: Antigravity saves the
+turn as interrupted and exits), starts it again on its conversation, and gives it your words. Words that
+were waiting in the old agent's queue are given again, and the agent is told what was cut: a cut `schedule`
+wait (its length, its prompt, how long it had run) does not fire again, so the agent schedules the rest
+itself. Orchestrate's own notices do not cut a turn; they go out when it ends.
+
 **Received.** Your comment shows *✓ sent* once its channel has it, and *✓✓ received* once the agent
 has it in its context: the session's own provider transcript shows it (a message Claude Code queues
 mid-turn counts only when the agent takes it, a queued Codex message when a turn takes it). Agents
