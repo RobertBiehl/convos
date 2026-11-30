@@ -1433,8 +1433,14 @@ def retry_hook(work, force=False):
     q,target=(q:=work.with_suffix(".json")),q if q.exists() else work
     if force: atomic_json(target,{**json.loads(target.read_text()),"retry":True})
     work.unlink(missing_ok=True) if q.exists() else os.replace(work, q)
+def hook_ingest(source,paths,reparse,lock):  # sync's incremental path: the queue skips snapshots a hook already ingested and resumes verified tails; reparse: paths a parser or binding change makes stale; lock: serializes archive access with sync's other sources
+    keys,out,prev={gen_id("hook",f"{source}:{p.resolve()}"):p for p in paths},[],None
+    with lock,operation_lock(HOOK_DIR/".lock","hooks.queue"): [atomic_json(q,{**(json.loads(q.read_text()) if q.exists() else {}),"source":source,"path":str(p.resolve()),"mtime":(st:=p.stat()).st_mtime_ns,"size":st.st_size,**({"reparse":True} if p in reparse else {})}) for k,p in keys.items() for q in [HOOK_DIR/f"{k}.json"] if p.exists()]
+    with lock:
+        while (left:=[k for k in keys if (HOOK_DIR/f"{k}.json").exists() or (HOOK_DIR/f"{k}.work").exists()]) and left!=prev: prev=(drain_hooks(block=True,out=out),left)[1]  # every drain takes at least one claim; a pass without progress leaves the rest queued for the background drainer
+    return ParseResult(failed_inputs=[keys[k] for k in left],input_sessions={str(p):(tails.get(k) or {}).get("session") for tails in [json.loads(HOOK_TAIL.read_text()) if HOOK_TAIL.exists() else {}] for k,p in keys.items() if k not in left}),(*[sum(o[i] for o in out) for i in range(7)],set().union(*(o[7] for o in out)),set(),set())
 def _hook_stamp(path): return [(st:=path.stat()).st_mtime_ns,st.st_ino,st.st_size]
-def drain_hooks(embed=False, local_only=False,block=False,provenance=False):
+def drain_hooks(embed=False, local_only=False,block=False,provenance=False,out=None):  # out: collects each commit's counts
     done,claims,rest,failed,started,attempt,remaining,resume,provenance_error=[],[],[],0,time.monotonic(),os.environ.get("CONVOS_HOOK_ATTEMPT") or str(time.time_ns()),0,False,None
     with operation_lock(HOOK_DIR/".drain.lock","hooks.drain",30 if block else 0,mandatory=block) as pulse:
         if not pulse: return 0
@@ -1449,29 +1455,23 @@ def drain_hooks(embed=False, local_only=False,block=False,provenance=False):
             try:
                 pulse(f"processing {work.name}")
                 e,path,key,st,snap=(e:=json.loads(work.read_text())),(path:=Path(e["path"])),work.stem,(st:=path.stat()),[st.st_mtime_ns,st.st_size]
-                if state.get(key)==snap:
+                if state.get(key)==snap and not e.get("reparse"):
                     work.unlink()
                     continue
-                start=tail if e["source"]=="claude-code" and not e.get("retry") and (tail:=tails.get(key)) and tail.get("offset") and jsonl_mark(path,tail["offset"])["digest"]==tail["digest"] else None  # same bytes before the offset: resume there
+                start=tail if e["source"]=="claude-code" and not e.get("retry") and not e.get("reparse") and (tail:=tails.get(key)) and tail.get("offset") and jsonl_mark(path,tail["offset"])["digest"]==tail["digest"] else None  # same bytes before the offset: resume there
                 r=hook_result(e["source"],path,hook_bindings([("claude-code",start["session"])]) if start else full or (full:=hook_bindings()),start)
                 r,st2=r if r.tail or not start else hook_result(e["source"],path,full or (full:=hook_bindings())),path.stat()
                 if snap!=[st2.st_mtime_ns,st2.st_size]:
                     with operation_lock(HOOK_DIR/".lock","hooks.queue"): retry_hook(work)
                     continue
-                if not r.convs:
-                    done.append((work,key,snap,set()))
-                    continue
-                changed=commit_result(r,purpose="hooks.ingest",progress=pulse)[-1]|({m["id"] for m in r.msgs} if e.get("retry") else set())
-                (atomic_json(work,{**e,"snap":snap,"changed":sorted(changed),"tail":r.tail}),done.append((work,key,snap,changed)),tails.__setitem__(key,r.tail))
+                changed=((o:=commit_result(r,purpose="hooks.ingest",progress=pulse)),out is None or out.append(o))[0][-1]|({m["id"] for m in r.msgs} if e.get("retry") else set()) if r.convs else set()
+                (r.convs and (atomic_json(work,{**e,"snap":snap,"changed":sorted(changed),"tail":r.tail}),tails.__setitem__(key,r.tail)),done.append((work,key,snap,changed)))
             except Exception as error:  # the archive may hold this snapshot already, so its tail no longer vouches for it
                 with operation_lock(HOOK_DIR/".lock","hooks.queue"): (tails.pop(work.stem,None),atomic_json(HOOK_TAIL,tails),retry_hook(work))
-                attempted[work.stem]=stamp
-                failed+=1
-                log_parse_error(f"hook inbox {work}",error)
+                (attempted.__setitem__(work.stem,stamp),failed:=failed+1,log_parse_error(f"hook inbox {work}",error))
         if done or rest:
             with operation_lock(HOOK_DIR/".lock","hooks.queue"):
-                (state.update((key,snap) for _,key,snap,_ in done),atomic_json(HOOK_TAIL,tails),atomic_json(HOOK_STATE,state),[retry_hook(work) for work,_ in rest])
-                for work,_,_,_ in done: work.unlink(missing_ok=True)
+                (state.update((key,snap) for _,key,snap,_ in done),atomic_json(HOOK_TAIL,tails),atomic_json(HOOK_STATE,state),[retry_hook(work) for work,_ in rest],[work.unlink(missing_ok=True) for work,*_ in done])
         if DB_PATH.exists() and (done or provenance or previous.get("provenance_pending")):
             with _core(read_only=True,purpose="hooks.provenance.plan") as conn: before=conn.execute("SELECT count(*) FROM provenance.pending").fetchone()[0]
             try:
@@ -1782,17 +1782,17 @@ def sync(watch: bool = typer.Option(False, "-w"), interval: int = typer.Option(3
     def plan_local(name, path, parser, bindings, sink, progress):
         if name in ("codex", "claude-code", "muse", "antigravity"):
             previous,prev,mt=(previous:=local.get(name,{})),previous.get("files",{}),{str(p):m for p in path.rglob("transcript_full.jsonl" if name=="antigravity" else "*.jsonl") if (m:=stat_mtime(p)) is not None}
-            epochs,missing,dependencies={p:previous.get("epochs",{}).get(p,previous.get("parser")) for p in prev},sorted(set(prev)-mt.keys()),previous.get("bindings",{})
+            epochs,missing,dependencies,stale={p:previous.get("epochs",{}).get(p,previous.get("parser")) for p in prev},sorted(set(prev)-mt.keys()),previous.get("bindings",{}),lambda p:p in prev and epochs.get(p)!=PARSER_EPOCH or p in dependencies and dependencies[p][1]!=bindings.get((name,dependencies[p][0]),gen_id(name,dependencies[p][0]))
             if missing!=previous.get("missing",[]): set_state("local",name,{**previous,"missing":missing})
             if missing: typer.echo(f"{name}: {len(missing)} previously imported transcript(s) missing locally; archived conversations retained.",err=True)
-            if not (chg:=[Path(p) for p,m in mt.items() if full or p not in prev or m!=prev[p] or epochs.get(p)!=PARSER_EPOCH or p in previous.get("failed",[]) or p not in dependencies or dependencies[p][1]!=bindings.get((name,dependencies[p][0]),gen_id(name,dependencies[p][0]))]): return None
+            if not (chg:=[Path(p) for p,m in mt.items() if full or p not in prev or m!=prev[p] or p in previous.get("failed",[]) or p not in dependencies or stale(p)]): return None
             saved,checkpoint,rejected=[],dict(parser=PARSER_EPOCH,files=dict(prev),epochs=epochs,missing=missing,failed=previous.get("failed",[]),bindings=dict(dependencies)),[]
             typer.echo(f"{name}: importing {len(chg)} transcript(s); progress is saved after each batch.",err=True)
             def run():
                 for i in range(0,len(chg),20):
-                    parsed=parser(path,chg[i:i+20],bindings)
-                    saved.append(sink(parsed))
-                    failed,finished=(failed:={str(p) for p in parsed.failed_inputs}),{str(p):mt[str(p)] for p in chg[i:i+20] if str(p) not in failed and stat_mtime(p)==mt[str(p)]}
+                    parsed,counts=hook_ingest(name,chg[i:i+20],{p for p in chg[i:i+20] if stale(str(p))},checkpoint_lock) if name=="claude-code" and not full else (lambda r:(r,sink(r)))(parser(path,chg[i:i+20],bindings))  # Claude Code goes through the hook queue so sync and hooks share tails and never re-ingest a snapshot
+                    saved.append(counts)
+                    failed,finished=(failed:={str(p) for p in parsed.failed_inputs}),{str(p):mt[str(p)] for p in chg[i:i+20] if str(p) not in failed and (stat_mtime(p)==mt[str(p)] or name=="claude-code" and not full)}  # the hook queue commits only whole snapshots, so a transcript still being written is current, not failed
                     rejected.extend(str(p) for p in chg[i:i+20] if str(p) not in finished)
                     with checkpoint_lock:
                         checkpoint["files"].update(finished)
