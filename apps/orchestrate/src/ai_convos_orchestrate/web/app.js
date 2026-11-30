@@ -309,7 +309,13 @@ const openAsks = (d) => Object.values(d.asks).filter((a) => !a.answer && !a.canc
 const commentsFor = (d, target) => [...Object.values(d.comments), ...(S.optimistic[S.cur] || [])].filter((c) => (c.target || null) === (target || null)).sort((a, b) => a.at.localeCompare(b.at));
 // the same bytes attached to one row twice (an agent re-attaching a file under a better name) are one result: the first stays
 // a row's current results, newest first: a result replaced by a newer version leaves the row (its id still leads to the newer one)
-const resultsFor = (d, target) => Object.values(d.attachments).filter((a) => (a.target || null) === (target || null) && !a.replaced_by).filter((a, n, xs) => !a.hash || xs.findIndex((x) => x.hash === a.hash) === n).reverse();
+const group = (xs, key) => xs.reduce((m, x) => (m.get(key(x))?.push(x) ?? m.set(key(x), [x]), m), new Map());
+// built once per load (a load replaces the detail object), so a board of hundreds of rows does not scan every result per row
+const looked = new WeakMap();
+const lookup = (d) => looked.get(d) || looked.set(d, {
+  results: new Map([...group(Object.values(d.attachments).filter((a) => !a.replaced_by), (a) => a.target || null)].map(([t, xs]) => [t, xs.filter((a, n) => !a.hash || xs.findIndex((x) => x.hash === a.hash) === n).reverse()])),
+  comments: group(Object.values(d.comments), (c) => c.target || null) }).get(d);
+const resultsFor = (d, target) => lookup(d).results.get(target || null) || [];
 const blobUrl = (a) => a.src || `/api/blob/${a.hash}?mime=${encodeURIComponent(a.mime || "")}&name=${encodeURIComponent(a.name)}`;
 // agents often write JSON on one line; it reads indented, or as written when it does not parse
 const readable = (a, t) => { if (t === null || !/json/.test(a.mime || "")) return t; try { return JSON.stringify(JSON.parse(t), null, 2); } catch { return t; } };
@@ -405,8 +411,8 @@ function markSeen(ids) {
 function move(delta) {
   const d = det(); if (!d) return;
   const rows = navRows(d); if (!rows.length) return;
-  const i = rows.findIndex((r) => r.i.id === S.sel[S.cur]);
-  select(rows[i < 0 && Math.abs(delta) < 1e9 ? rows.findIndex((r) => r.i.id === relevant(d)) : Math.max(0, Math.min(rows.length - 1, (i < 0 ? rows.length - 1 : i) + delta))].i.id);
+  const i = rows.findIndex((r) => r.i.id === S.sel[S.cur]), start = i < 0 && Math.abs(delta) < 1e9 && relevant(d);
+  select(rows[start ? rows.findIndex((r) => r.i.id === start) : Math.max(0, Math.min(rows.length - 1, (i < 0 ? rows.length - 1 : i) + delta))].i.id);
 }
 function top() {
   const d = det(); if (!d) return;
@@ -823,9 +829,11 @@ function ResultChip({ a, on, onOpen, tag }) {
 
 // a row's results on one line, newest first: as many as fit, the picked one always among them, +N for the rest
 const CHIP_MIN = 180, GAP = 6, MORE_W = 52;
+// one observer for every result line: an observer per row lays the whole board out again for each row it reports
+const widths = new WeakMap(), lines = new ResizeObserver((es) => es.forEach((e) => widths.get(e.target)?.(Math.round(e.contentRect.width))));
 function RowResults({ results, kids, ri, open }) {
   const box = useRef(), [w, setW] = useState(0);
-  useLayoutEffect(() => { const ro = new ResizeObserver(() => setW(box.current.clientWidth)); ro.observe(box.current); return () => ro.disconnect(); }, []);
+  useLayoutEffect(() => { const el = box.current; widths.set(el, setW); lines.observe(el); return () => lines.unobserve(el); }, []);
   const slots = (room) => Math.floor((room + GAP) / (CHIP_MIN + GAP)) - kids.length;
   const n = results.length <= slots(w) ? results.length : Math.min(results.length, Math.max(1, slots(w - MORE_W - GAP))), first = [...Array(n).keys()];
   const shown = ri < n || !results[ri] ? first : [...first.slice(0, -1), ri], more = results.length - shown.length, chips = Math.max(1, shown.length + kids.length);
@@ -836,12 +844,10 @@ function RowResults({ results, kids, ri, open }) {
     ${more ? html`<button class="rchip more" title="${more} more: select the row, then → or Space" onClick=${(e) => { e.stopPropagation(); open(ri >= n ? n - 1 : n); }}>+${more}</button>` : null}
   </div>`;
 }
-function ItemRow({ i, depth, d, s }) {
-  const eff = d.effective[i.id], p = S.pulses[i.id], fresh = p && Date.now() - p.at < 1600, sel = S.sel[S.cur] === i.id;
-  const comments = Object.values(d.comments).filter((c) => c.target === i.id).length, results = resultsFor(d, i.id), kids = childrenOf(s.id, i.id), ri = sel ? resIdx(i.id) : -1;
-  const pick = () => select(i.id);
+// a row takes only what it shows, not the board, so Board can keep its drawing while none of that changed
+function ItemRow({ i, depth, eff, p, sel, ri, comments, results, kids, unread }) {
+  const fresh = !!p, pick = () => select(i.id);
   const open = (n) => { S.sel[S.cur] = i.id; S.res[resKey(i.id)] = n; openSelected(); };
-  const unread = d.unread.includes(i.id);
   return html`<div class="irow st-${eff} ${sel ? "sel" : ""} ${unread ? "unseen" : ""} ${fresh && p.kind === "new" ? "enter" : ""}" data-item=${i.id} style=${depth ? { marginLeft: `${depth * 22}px` } : null} onClick=${pick}>
     ${fresh ? html`<span class="flash ${p.kind === "new" ? "new" : ""}" key=${p.n} />` : null}
     <div class="ind"><${SI} s=${eff} /></div>
@@ -860,6 +866,15 @@ function ItemRow({ i, depth, d, s }) {
   </div>`;
 }
 
+// what a row shows, and its drawing: a row draws again only when that changed, so j and k redraw two rows, not the board
+const drawn = new Map();
+function rowOf(d, sid, unseen, { i, depth }) {
+  const p = S.pulses[i.id], sel = S.sel[S.cur] === i.id, e = etaOf(i), key = `${sid}:${i.id}`;
+  const v = { i, depth, eff: d.effective[i.id], p: p && Date.now() - p.at < 1600 ? p : null, sel, ri: sel ? resIdx(i.id) : -1, comments: lookup(d).comments.get(i.id)?.length || 0, results: resultsFor(d, i.id), kids: childrenOf(sid, i.id), unread: unseen.has(i.id) };
+  const shows = JSON.stringify([i.updated, i.archived, i.archived_by, ago(i.updated), e && [e.text, e.title], v.p && [v.p.kind, v.p.n], v.results.map((a) => a.id), v.kids.map((k) => [k.id, k.title, k.status]), depth, v.eff, sel, v.ri, v.comments, v.unread]);
+  if (drawn.get(key)?.[0] !== shows) drawn.set(key, [shows, html`<${ItemRow} key=${i.id} ...${v} />`]);
+  return drawn.get(key)[1];
+}
 function relevant(d) {
   const rows = navRows(d), eff = d.effective;
   return [...rows].reverse().find((r) => eff[r.i.id] === "input")?.i.id || [...rows].reverse().find((r) => eff[r.i.id] === "working")?.i.id || rows[rows.length - 1]?.i.id;
@@ -871,11 +886,11 @@ function Board({ s, d }) {
   const { archived, current } = boardRows(d), asks = openAsks(d), box = useRef(), stack = useRef(), pinned = useRef(true), sel = S.sel[S.cur];
   const [away, setAway] = useState(null), total = archived.length + current.length;  // away: the row count when following stopped
   const follow = () => { const b = box.current; pinned.current = true; setAway(null); if (b) b.scrollTop = b.scrollHeight; };
-  useLayoutEffect(() => { const ro = new ResizeObserver(() => { const b = box.current; if (b && pinned.current) b.scrollTop = b.scrollHeight; }); ro.observe(stack.current); return () => ro.disconnect(); }, []);
+  useLayoutEffect(() => { const ro = new ResizeObserver(() => { const b = box.current; if (b && pinned.current) b.scrollTop = b.scrollHeight; }); ro.observe(stack.current); ro.observe(box.current); return () => ro.disconnect(); }, []);
   useLayoutEffect(() => { if (!sel) follow(); }, [sel]);
   followLatest = follow;
   let n;
-  const rowsOf = (list) => html`<div class="items">${list.map(({ i, depth }) => html`<${ItemRow} key=${i.id} i=${i} depth=${depth} d=${d} s=${s} />`)}</div>`;
+  const unseen = new Set(d.unread), rowsOf = (list) => html`<div class="items">${list.map((r) => rowOf(d, s.id, unseen, r))}</div>`;
   useLayoutEffect(() => {
     const b = box.current, r = S.restore?.cur === s.id && S.restore.scroll;
     if (!b) return;
@@ -884,7 +899,6 @@ function Board({ s, d }) {
     setAway(pinned.current ? null : total);
     if (r) S.restore.scroll = null;
   }, [s.id]);
-  useLayoutEffect(() => { const b = box.current; if (b && pinned.current) b.scrollTop = b.scrollHeight; });
   useLayoutEffect(() => {
     const b = box.current, el = b?.querySelector(`[data-item="${sel}"]`);
     if (!el) return;
