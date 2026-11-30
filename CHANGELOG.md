@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1
+
+- `convos sync` no longer re-reads whole Claude Code transcripts. It sends changed transcripts through the capture hook's queue, so it skips what a hook already saved and reads only new lines. A full read happens only after a parser change, a session rebinding, or `sync --full`. On a 16,000-conversation archive, a local sync went from 21 minutes and 8.4 GB peak memory to under 10 seconds and 2 GB. A Claude Code session that is still being written no longer makes sync report "Sync incomplete".
+
 ## 0.12.0
 
 The first stable release: no package is a beta anymore, and Orchestrate now comes with Convos.
