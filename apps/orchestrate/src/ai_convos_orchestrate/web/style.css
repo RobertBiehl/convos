@@ -223,6 +223,10 @@ span.si > svg, span.si > span, span.si > span > svg { position: absolute; inset:
 .qpic .cp b { color: var(--faint); font: 600 11px var(--mono); margin-right: 3px; }
 .qcard .rrow { margin-top: 8px; }
 .qcard .qd { margin-top: 10px; }
+.qcard .qctx { margin-top: 10px; padding-left: 10px; border-left: 2px solid var(--line2); max-height: 300px; overflow: auto; font-size: 12.5px; color: var(--dim); }
+.qcard .qctx .qcl { font-size: 11px; color: var(--faint); margin-bottom: 4px; }
+.qcard .qctx .qcm + .qcm { margin-top: 10px; }
+.qcard .qctx .qch { display: flex; gap: 8px; font-size: 11px; color: var(--faint); margin-bottom: 2px; }
 .qline { all: unset; box-sizing: border-box; cursor: pointer; width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin-bottom: 6px; border: 1px solid color-mix(in srgb, var(--input) 30%, var(--line)); background: color-mix(in srgb, var(--input) 4%, var(--panel)); border-radius: 9px; font-size: 12.5px; color: var(--dim); }
 .qline:hover { color: var(--text); border-color: color-mix(in srgb, var(--input) 55%, var(--line)); }
 .qline .on { color: var(--faint); flex: none; }

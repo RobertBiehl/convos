@@ -96,7 +96,10 @@ their comment once it is in your context, so there's no need to acknowledge it.
 
 Questions are decisions, so put what they rest on in front of the user: attach the evidence
 (screenshots, comparison sheets, notes) before you ask. The question card shows the results
-on its item and every result the question names by id, so name the ones that decide it.
+on its item and every result the question names by id, so name the ones that decide it. It also
+shows your last three messages in that item's thread (or the session's) since the user last wrote
+there, and your `--detail`; the card is all the user reads, so never point elsewhere ("see the thread")
+for what it does not show.
 When a comment settles an open question, or a newer question replaces one, withdraw it
 (`withdraw q3`): a comment arrives with the questions still open on its row. The user can
 also dismiss a question; you then receive `q3 dismissed` and should not wait for it.

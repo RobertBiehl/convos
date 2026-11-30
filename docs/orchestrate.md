@@ -91,7 +91,7 @@ install`) documents the tools; how an agent uses them is left to the agent.
 | `attach FILE_OR_URL --on ITEM`, `attach --text MD --on ITEM` | Append a result. `--replaces aN` puts a newer version in place of a result on the same row; the old id then leads to the new one. Past 8 results on a row, `attach` suggests child rows. |
 | `attach --open PATH --on ITEM`, `attach --run "COMMAND" --on ITEM` | A result the user starts with one click: an app (or any file or folder) opens with macOS `open`; a command runs in a new Terminal window, in the folder it was attached from, under the user's login shell (a `.command` file, so orchestrate needs no permission to control Terminal). Nothing is copied, and the board starts only results recorded on the session. Named in a `need`, its button sits on the request. |
 | `say TEXT [--on ITEM] [--reply C]` | Write in a thread: answers to the user, not status recaps (changed rows already show as unread). A `say` that is not a reply ends with that reminder. |
-| `ask Q [-o A -o B] [--multi] [--on ITEM] [--detail MD] [--wait S]` | Ask the user. The card shows the results the question names and the results on its item. |
+| `ask Q [-o A -o B] [--multi] [--on ITEM] [--detail MD] [--wait S]` | Ask the user. The card shows the results the question names, the results on its item, and the agent's messages in its thread since the user last wrote there. |
 | `need ACTION [--on ITEM] [--detail MD] [--wait S]` | Ask the user to do something only they can (run a test on their hardware, sign in). The card reads **Your action** and offers Done and Can't with an optional note; the reply reaches the agent like an answer (`Action: ... -> Done`). |
 | `withdraw Q...` | Take back open questions or needs that no longer apply. |
 | `inbox [--wait S]` | Pull undelivered comments, answers, and notices. |
@@ -201,7 +201,10 @@ limit again shows it again.
 **Questions.** Several open questions read as one stack under **Needs you**: the one in focus
 (else the oldest) is open, the rest are one line each, and `a` steps through them. A card shows
 the pictures and files the question rests on (the results it names by id, then the rest of its
-item's results); `Space` opens them in Quick Look. When you comment on the question's item after it
+item's results); `Space` opens them in Quick Look. It also shows what the agent wrote in the
+question's thread (its item's, or the session's) since you last wrote or answered there, up to the
+question: its last three messages, newest first, each a link to the thread. An explanation posted just
+before asking is on the card. When you comment on the question's item after it
 was asked, the card says so: the comment may have settled it. The agent receives that comment with
 the questions still open there and withdraws the ones it settled; you can also dismiss one (`⌫`
 or `×`), and the agent is told it was dismissed unanswered.

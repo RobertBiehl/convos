@@ -507,6 +507,13 @@ function evidence(d, a) {
   const all = [...named, ...(a.target ? resultsFor(d, a.target) : [])].filter((r, n, xs) => xs.findIndex((x) => x.id === r.id || (r.hash && x.hash === r.hash)) === n);
   return [...all.filter(isPic), ...all.filter((r) => !isPic(r))];
 }
+// what the agent wrote in the question's thread (its row, or the session) since the user last spoke there, up to the question:
+// an explanation posted just before asking is on the card, not only in a thread the user has to find; the newest comes first
+function lead(d, a) {
+  const here = (x) => (x.target || null) === (a.target || null);
+  const since = [...Object.values(d.comments).filter((c) => here(c) && c.actor === "user").map((c) => c.at), ...Object.values(d.asks).filter((q) => here(q) && q.answer).map((q) => q.answer.at)].filter((t) => t < a.at).reduce((m, t) => t > m ? t : m, "");
+  return Object.values(d.comments).filter((c) => here(c) && c.actor !== "user" && c.at > since && c.at <= a.at).sort((x, y) => y.at.localeCompare(x.at)).slice(0, 3);
+}
 function lookEvidence(a, list, n) {
   const r = list[n];
   if (outside(r)) return openOutside(r);
@@ -780,7 +787,7 @@ function QuestionLine({ a, d }) {
 // here: the row whose results the pane already shows under the card, so the card leaves them out
 function Question({ a, d, here }) {
   const focus = S.askFocus === a.id, pick = S.askPick[a.id] || [], target = a.target && d.items[a.target];
-  const note = useRef(), ev = evidence(d, a).filter((x) => x.target !== here), pics = ev.filter(isPic), docs = ev.filter((r) => !isPic(r)), r = repliedSince(d, a), many = openAsks(d).length > 1;
+  const note = useRef(), ctx = lead(d, a), ev = evidence(d, a).filter((x) => x.target !== here), pics = ev.filter(isPic), docs = ev.filter((r) => !isPic(r)), r = repliedSince(d, a), many = openAsks(d).length > 1;
   const peek = (x) => (e) => { e?.stopPropagation(); lookEvidence(a, ev, ev.indexOf(x)); };
   return html`<div class="qcard ${a.kind} ${focus ? "focus" : ""}" data-ask=${a.id} onClick=${() => !focus && set({ askFocus: a.id })}>
     <div class="qh"><${SI} s="input" sm />${ASK_LABEL[a.kind]} <code>${a.id}</code> · ${a.actor !== "agent" ? html`<span class="who">${a.actor}</span>` : null}${target ? html`on <b style="color:var(--dim)">${target.id} ${target.title}</b>` : "for the session"}<span style="margin-left:auto">${ago(a.at)}</span>${!focus ? html`<span>${K("a")} answer</span>` : null}
@@ -790,6 +797,7 @@ function Question({ a, d, here }) {
     ${pics.length ? html`<div class="qpics">${pics.map((x) => html`<button key=${x.id} class="qpic" title=${`${x.id} · ${x.caption || x.name}`} onClick=${peek(x)}><span class="th">${thumbOf(x, x.name)}</span><span class="cp"><b>${x.id}</b> ${x.caption || x.name}</span></button>`)}</div>` : null}
     ${docs.length ? html`<div class="rrow">${docs.map((x) => html`<${ResultChip} key=${x.id} a=${x} tag onOpen=${peek(x)} />`)}</div>` : null}
     ${a.detail ? html`<${Md} text=${a.detail} cls="qd" />` : null}
+    ${ctx.length ? html`<div class="qctx"><div class="qcl">In the thread on ${a.target || "the session"} since you last wrote there</div>${ctx.map((c) => html`<div key=${c.id} class="qcm"><div class="qch"><span dangerouslySetInnerHTML=${{ __html: refLink(d.summary.id, c.id, c.id) || c.id }} />${c.actor !== "agent" ? html`<span>${c.actor}</span>` : null}<span>${ago(c.at)}</span></div><${Md} text=${c.text} /></div>`)}</div>` : null}
     ${a.options.length ? html`<div class="opts">${a.options.map((o, i) => html`<button class="opt ${pick.includes(o) ? "on" : ""}" onClick=${(e) => { e.stopPropagation(); if (!a.multi) return answer(a, [o], note.current?.value || ""); S.askPick[a.id] = pick.includes(o) ? pick.filter((x) => x !== o) : [...pick, o]; paint(); }}>${focus && i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${o}</button>`)}</div>` : null}
     ${focus || !a.options.length ? html`<div class="note"><input ref=${note} placeholder=${a.kind === "action" ? "Optional note: what you saw, why you can't" : a.options.length ? "Optional note" : "Your answer"} onKeyDown=${(e) => { if (e.key === "Enter") { e.preventDefault(); answer(a, pick, e.target.value); } if (e.key === "Escape") { e.target.blur(); set({ askFocus: null }); } }} /><button class="abtn primary" onClick=${(e) => { e.stopPropagation(); answer(a, pick, note.current?.value || ""); }}>Send ${K("↵")}</button></div>` : null}
     ${focus ? html`<div style="margin-top:8px;color:var(--faint);font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px 14px"><${Hot} k=${a.options.length ? ["1", "…", String(Math.min(9, a.options.length))] : "Tab"}>${a.multi ? "toggle" : "choose"}<//><${Hot} k="Tab">note<//><${Hot} k="↵">send<//>${ev.some((x) => !outside(x)) ? html`<${Hot} k="Space">results<//>` : null}${many ? html`<${Hot} k="a">next question<//>` : null}${a.kind !== "permission" ? html`<${Hot} k="⌫">dismiss<//>` : null}<${Hot} k="Esc">later<//></div>` : null}
