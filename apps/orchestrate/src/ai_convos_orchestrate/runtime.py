@@ -38,6 +38,21 @@ def cli_version(name):
     return version
 
 def claude_version(): return cli_version("claude")
+
+def claude_permissions():
+    """Claude Code's permission modes. auto, which a terminal session starts in, leads when the installed Claude Code offers it
+    (its --help names it among --permission-mode's choices), so a new session starts in it too; asked again only when the binary
+    changes, and without it the modes stay those every Claude Code takes."""
+    try:
+        key = (str(path := Path(os.path.realpath(shutil.which("claude")))), path.stat().st_mtime_ns)
+        if (hit := SCANNED.get("claude_permissions")) and hit[0] == key: return hit[1]
+        out = subprocess.run([str(path), "--help"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, TypeError, subprocess.SubprocessError): return PERMISSIONS["claude-code"]
+    choices = m[1] if (m := re.search(r"--permission-mode\b(.*?)\n\s*-", out, re.S)) else ""
+    SCANNED["claude_permissions"] = (key, modes := (["auto"] if '"auto"' in choices else []) + PERMISSIONS["claude-code"])
+    return modes
+
+def permissions(provider): return claude_permissions() if provider == "claude-code" else PERMISSIONS[provider]
 def antigravity_version(): return cli_version("agy")
 
 def antigravity_split(model):
@@ -137,7 +152,7 @@ def muse_models():
 def providers():
     """What a new session can run: each installed agent CLI with its current models, their efforts, and its permission modes."""
     found = dict(claude=("claude-code", "Claude Code", claude_models), codex=("codex", "Codex", codex_models), muse=("muse", "Muse", muse_models), agy=("antigravity", "Antigravity", antigravity_models))
-    return {key: dict(label=label, models=models(), permissions=PERMISSIONS[key]) for cli, (key, label, models) in found.items() if shutil.which(cli)}
+    return {key: dict(label=label, models=models(), permissions=permissions(key)) for cli, (key, label, models) in found.items() if shutil.which(cli)}
 INHERITED = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_EFFORT", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CONVOS_ORCHESTRATE_SCOPE", "CONVOS_ORCHESTRATE_AS")
 SYSTEM = ("You were started from Convos Orchestrate, the user's agentic IDE (orchestrate session {sid}). The user watches and steers "
           "you there, not in a terminal. Report your work by updating the board with the orchestrate skill's tools (`convos orchestrate ...`; "
@@ -399,7 +414,7 @@ def permit(sid, mode, confirmed=False):
     permission prompt."""
     meta = store.load(sid)["session"]
     if meta["origin"] != "gui": raise ValueError("A joined session keeps the permission of the terminal it runs in")
-    if mode not in PERMISSIONS[meta["provider"]]: raise ValueError(f"{meta['provider']} permissions: {', '.join(PERMISSIONS[meta['provider']])}")
+    if mode not in (modes := permissions(meta["provider"])): raise ValueError(f"{meta['provider']} permissions: {', '.join(modes)}")
     with lock(sid):
         live = alive(sid) and (p := PROCS[sid])["stdin"] is not None
         restart = live and mode == "bypassPermissions" and not p.get("bypassable")
@@ -575,7 +590,7 @@ def plan_move(s):
         cmd, info = running.get(pid, ""), listed.get(pid, {})
         # the terminal's flags, else the mode the conversation last ran in, as its transcript records it
         mode = m[1] if (m := re.search(r"--permission-mode[ =](\S+)", cmd)) else None if cmd else next((e["permissionMode"] for e in reversed(lines) if e.get("permissionMode")), None)
-        permission = "bypassPermissions" if "--dangerously-skip-permissions" in cmd or mode == "bypassPermissions" else mode if mode in PERMISSIONS["claude-code"] else "default"
+        permission = "bypassPermissions" if "--dangerously-skip-permissions" in cmd or mode == "bypassPermissions" else mode if mode in claude_permissions() else "default"
         model = next((e["message"]["model"] for e in reversed(lines) if e.get("type") == "assistant" and not e.get("isSidechain") and str(e["message"].get("model", "")).startswith("claude-")), None)
         # Claude Code keeps a conversation under the folder it was started in, which --resume must run in; its first entries name
         # it, later ones follow the agent into other folders

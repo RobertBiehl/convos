@@ -101,3 +101,38 @@ def test_antigravity_join_transcripts_and_plan_move(tmp_path, monkeypatch):
     assert plan["blocked"] is None and (plan["pid"], plan["model"], plan["effort"], plan["permission"]) == (54321, "gemini-4-neon", "xhigh", "plan")
     monkeypatch.setattr(runtime, "commands", lambda pids: {54321: "agy --input-format stream-json"})
     assert "headless" in runtime.plan_move(s)["blocked"]
+
+
+def test_claude_auto_mode_offered_first_and_switched_in_place(tmp_path, monkeypatch):
+    help_new = 'Options:\n  --permission-mode <mode>   Permission mode to use (choices: "acceptEdits",\n                             "auto", "bypassPermissions", "plan")\n  --permission-prompts <t>   Who answers\n'
+    help_old = help_new.replace('"auto", ', "")
+    fake = tmp_path / "claude"
+    fake.write_text("#!/bin/sh\n")
+    out, calls = [help_new], []
+    monkeypatch.setattr(runtime.shutil, "which", lambda name: str(fake) if name == "claude" else None)
+    monkeypatch.setattr(runtime.subprocess, "run", lambda *a, **k: (calls.append(a), type("R", (), {"stdout": out[0]})())[1])
+    runtime.SCANNED.clear()
+    assert runtime.claude_permissions() == ["auto", "default", "acceptEdits", "plan", "bypassPermissions"]
+    assert runtime.claude_permissions()[0] == "auto" and len(calls) == 1  # cached per binary
+    # an older Claude Code without auto keeps the modes every Claude Code takes
+    out[0] = help_old
+    runtime.SCANNED.clear()
+    assert runtime.claude_permissions() == runtime.PERMISSIONS["claude-code"]
+    out[0] = help_new
+    runtime.SCANNED.clear()
+    # a live agent switches into auto at once, with no restart
+    sid = "oabcdef01236"
+    meta = dict(id=sid, title="T", provider="claude-code", provider_session="55555555-6666-7777-8888-999999999999", model="claude-opus-5-5", effort=None, permission="default", cwd=str(tmp_path), origin="gui", parent=None, skills=["orchestrate"])
+    store.emit(sid, "open", "user", "hello", session=meta)
+    q = queue.SimpleQueue()
+    live_proc = type("P", (), {"poll": lambda self: None, "wait": lambda self: 0})()
+    runtime.PROCS[sid] = dict(pid=99999, proc=live_proc, busy=True, stdin=object(), outbox=q, given={}, provider="claude-code", bypassable=False)
+    try:
+        assert runtime.permit(sid, "auto") == "now"
+        sent = json.loads(q.get_nowait().decode())
+        assert sent["request"] == {"subtype": "set_permission_mode", "mode": "auto"}
+        assert store.load(sid)["session"]["permission"] == "auto" and runtime.switching(sid, store.load(sid)["session"]) is None
+    finally:
+        runtime.PROCS.pop(sid, None)
+    cmd = runtime.command(sid, {**meta, "permission": "auto"}, resume=False)
+    assert cmd[cmd.index("--permission-mode") + 1] == "auto"
