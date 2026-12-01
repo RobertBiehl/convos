@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Orchestrate: Claude Code sessions can run in `auto` mode. A new session starts in it, as a terminal session does, when the installed Claude Code offers it; a started one switches into it in place, and a terminal session in auto keeps it when moved into orchestrate, also when auto came from its settings or Shift+Tab. The board shows the mode the agent reports at each turn, so a fallback (auto unavailable for the plan or model) or a refused switch no longer leaves it showing a mode the agent does not run in.
+- Orchestrate offers the permission modes the installed Claude Code takes, read from its `--help`, so Claude Code sessions can run in `auto` (and `dontAsk`). A new session starts in `auto`, as a terminal session does, when the installed Claude Code offers it; a started one switches into it in place, and a terminal session in auto keeps it when moved into orchestrate, also when auto came from its settings or Shift+Tab. The board shows the mode the agent reports at each turn, so a fallback (auto unavailable for the plan or model) or a refused switch no longer leaves it showing a mode the agent does not run in.
 
 ## 0.12.2
 

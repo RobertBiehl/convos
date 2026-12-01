@@ -12,6 +12,9 @@ from . import store, channels, transcripts
 
 TURNS = ("codex", "muse")  # providers that run one process per turn
 PERMISSIONS = {"claude-code": ["default", "acceptEdits", "plan", "bypassPermissions"], "codex": ["workspace-write", "danger-full-access"], "muse": ["sandboxed", "yolo"], "antigravity": ["accept-edits", "plan", "always-proceed"]}
+# the order Claude Code's modes are offered in, the first a new session's; manual is the name --help gives default, which the
+# agent reports and set_permission_mode takes
+CLAUDE_MODES, CLAUDE_ALIASES = ("auto", "default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"), {"manual": "default"}
 CLAUDE_CLASSES, CLAUDE_EFFORTS, SCANNED = ("opus", "sonnet", "haiku", "fable"), ["low", "medium", "high", "xhigh", "max"], {}
 AGY_EFFORTS, AGY_EFFORT_RE, AGY_ANSI = ("low", "medium", "high", "xhigh", "max"), re.compile(r"-(low|medium|high|xhigh|max)$"), re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -40,19 +43,22 @@ def cli_version(name):
 def claude_version(): return cli_version("claude")
 
 def claude_permissions():
-    """Claude Code's permission modes. auto, which a terminal session starts in, leads when the installed Claude Code offers it
-    (its --help names it among --permission-mode's choices), so a new session starts in it too; asked again only when the binary
-    changes. Whether this account and model may run auto only the agent knows: it falls back to another mode, which its next
-    turn reports (settle). When --help fails the modes are those every Claude Code takes, and it is asked again in 5 minutes."""
+    """The permission modes the installed Claude Code takes: the choices its --help gives --permission-mode, in CLAUDE_MODES' order
+    (modes orchestrate does not know yet come last), asked again only when the binary changes. auto, which a terminal session
+    starts in, leads when it is there, so a new session starts in it too. Whether this account and model may run auto only the
+    agent knows: it falls back to another mode, which its next turn reports (settle). When --help fails the modes are those
+    every Claude Code takes, and it is asked again in 5 minutes."""
     try: key = (str(path := Path(os.path.realpath(shutil.which("claude")))), path.stat().st_mtime_ns)
     except (OSError, TypeError): return PERMISSIONS["claude-code"]
     if (hit := SCANNED.get("claude_permissions")) and hit[0] == key and time.monotonic() < hit[2]: return hit[1]
     try:
         run = subprocess.run([str(path), "--help"], capture_output=True, text=True, timeout=15)
-        choices = m[1] if run.returncode == 0 and (m := re.search(r"^\s*--permission-mode\b(.*?)\n\s*-", run.stdout, re.S | re.M)) else None
+        option = m[1] if run.returncode == 0 and (m := re.search(r"^\s*--permission-mode\b(.*?)\n\s*-", run.stdout, re.S | re.M)) else ""
+        choices = {CLAUDE_ALIASES.get(c, c) for c in re.findall(r'"([^"]+)"', m[1])} if (m := re.search(r"choices:(.*?)\)", option, re.S)) else None
     except (OSError, subprocess.SubprocessError): choices = None
-    modes = (["auto"] if choices and '"auto"' in choices else []) + PERMISSIONS["claude-code"]
-    SCANNED["claude_permissions"] = (key, modes, float("inf") if choices is not None else time.monotonic() + 300)
+    # default needs no flag and every Claude Code takes it; orchestrate falls back to it
+    modes = sorted(choices | {"default"}, key=lambda c: (CLAUDE_MODES.index(c) if c in CLAUDE_MODES else len(CLAUDE_MODES), c)) if choices else PERMISSIONS["claude-code"]
+    SCANNED["claude_permissions"] = (key, modes, float("inf") if choices else time.monotonic() + 300)
     return modes
 
 def permissions(provider): return claude_permissions() if provider == "claude-code" else PERMISSIONS[provider]

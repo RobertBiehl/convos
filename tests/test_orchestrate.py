@@ -114,6 +114,10 @@ def test_claude_auto_mode_offered_first_and_switched_in_place(tmp_path, monkeypa
     runtime.SCANNED.clear()
     assert runtime.claude_permissions() == ["auto", "default", "acceptEdits", "plan", "bypassPermissions"]
     assert runtime.claude_permissions()[0] == "auto" and len(calls) == 1  # cached per binary
+    # Claude Code 2.1.333 names default manual and adds dontAsk; a mode orchestrate does not know yet comes last
+    out[0] = '  --permission-mode <mode>   Mode (choices: "acceptEdits", "auto",\n                             "bypassPermissions", "manual", "dontAsk",\n                             "plan", "zen")\n  --permission-prompts <t>   "host" or "none"\n'
+    runtime.SCANNED.clear()
+    assert runtime.claude_permissions() == ["auto", "default", "acceptEdits", "plan", "dontAsk", "bypassPermissions", "zen"]
     # an older Claude Code without auto keeps the modes every Claude Code takes
     out[0] = help_old
     runtime.SCANNED.clear()

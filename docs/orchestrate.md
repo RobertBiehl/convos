@@ -34,8 +34,8 @@ A list longer than five (Antigravity offers a dozen) shows four as buttons: the 
 default, the ones you last ran with that agent, then the agent's next in its own order. The rest wait
 behind *+N more*, a menu grouped by family (gemini, claude, gpt); `←`/`→` still step through all of them.
 The session pane's model row works the same way.
-Efforts follow the chosen model, and permissions the agent (Claude Code's permission modes, led by
-`auto` when the installed Claude Code offers it, so a new session starts in auto as a terminal one does; Codex's
+Efforts follow the chosen model, and permissions the agent (the permission modes the installed Claude Code
+lists in its `--help`, led by `auto` when it offers it, so a new session starts in auto as a terminal one does; Codex's
 sandbox, Muse sandboxed or `--yolo`, Antigravity `accept-edits`, `plan`, or `always-proceed`). The
 session pane changes a started session's permission in place: a live Claude Code agent switches at
 once (it is launched with `--allow-dangerously-skip-permissions`, so even into `bypassPermissions`),
