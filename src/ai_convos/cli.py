@@ -1321,7 +1321,7 @@ def _parse_result_refs(conn,r):
     for table,needed in (("conversations",{v["conversation_id"] for v in r.msgs}|{v["conversation_id"] for v in r.artifacts}),("messages",{v["message_id"] for v in [*r.tools,*r.attachs,*r.edits]}|{v["parent_id"] for v in r.msgs if v["parent_id"]}),("file_edits",{v["file_edit_id"] for v in r.edit_evidence}),("tool_calls",{v["tool_call_id"] for v in r.edit_evidence if v["tool_call_id"]})):
         existing={v[0] for v in conn.execute(f"SELECT id FROM {table} WHERE id IN (SELECT UNNEST(?))",(list(missing),)).fetchall()} if (missing:=needed-incoming[table]) else set()
         required(not (unavailable:=missing-existing),ValueError(f"parse result reference unavailable: {table}:{next(iter(sorted(unavailable)), '')}"))
-def _rows_by_id(conn,table,ids): return {row[0]:row for row in conn.execute(f"SELECT * FROM {table} WHERE id IN (SELECT UNNEST(?))",[list(ids)]).fetchall()} if ids else {}
+def _rows_by_id(conn,table,ids): return {row[0]:row for ids in [list(ids)] for i in range(0,len(ids),1000) for row in conn.execute(f"SELECT * FROM {table} WHERE id IN ({','.join('?'*len(ids[i:i+1000]))})",ids[i:i+1000]).fetchall()}  # an IN list of parameters probes the primary-key index; IN (SELECT UNNEST(?)) reads every column of every row group
 def _history_row(table,row,payload):
     historical=[gen_id("history",f"{table}:{row[0]}:{json.dumps(payload,default=str)}"),*row[1:]]
     if table=="messages": historical[7]=json.dumps({**json.loads(historical[7] or "{}"),"history_of":row[0],"superseded_at":datetime.now().isoformat()})
