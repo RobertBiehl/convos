@@ -42,14 +42,17 @@ def claude_version(): return cli_version("claude")
 def claude_permissions():
     """Claude Code's permission modes. auto, which a terminal session starts in, leads when the installed Claude Code offers it
     (its --help names it among --permission-mode's choices), so a new session starts in it too; asked again only when the binary
-    changes, and without it the modes stay those every Claude Code takes."""
+    changes. Whether this account and model may run auto only the agent knows: it falls back to another mode, which its next
+    turn reports (settle). When --help fails the modes are those every Claude Code takes, and it is asked again in 5 minutes."""
+    try: key = (str(path := Path(os.path.realpath(shutil.which("claude")))), path.stat().st_mtime_ns)
+    except (OSError, TypeError): return PERMISSIONS["claude-code"]
+    if (hit := SCANNED.get("claude_permissions")) and hit[0] == key and time.monotonic() < hit[2]: return hit[1]
     try:
-        key = (str(path := Path(os.path.realpath(shutil.which("claude")))), path.stat().st_mtime_ns)
-        if (hit := SCANNED.get("claude_permissions")) and hit[0] == key: return hit[1]
-        out = subprocess.run([str(path), "--help"], capture_output=True, text=True, timeout=15).stdout
-    except (OSError, TypeError, subprocess.SubprocessError): return PERMISSIONS["claude-code"]
-    choices = m[1] if (m := re.search(r"--permission-mode\b(.*?)\n\s*-", out, re.S)) else ""
-    SCANNED["claude_permissions"] = (key, modes := (["auto"] if '"auto"' in choices else []) + PERMISSIONS["claude-code"])
+        run = subprocess.run([str(path), "--help"], capture_output=True, text=True, timeout=15)
+        choices = m[1] if run.returncode == 0 and (m := re.search(r"^\s*--permission-mode\b(.*?)\n\s*-", run.stdout, re.S | re.M)) else None
+    except (OSError, subprocess.SubprocessError): choices = None
+    modes = (["auto"] if choices and '"auto"' in choices else []) + PERMISSIONS["claude-code"]
+    SCANNED["claude_permissions"] = (key, modes, float("inf") if choices is not None else time.monotonic() + 300)
     return modes
 
 def permissions(provider): return claude_permissions() if provider == "claude-code" else PERMISSIONS[provider]
@@ -251,7 +254,7 @@ def command(sid, meta, resume):
     return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--model", meta["model"], *(["--effort", meta["effort"]] if meta.get("effort") else []),
             *(["--resume", meta["provider_session"]] if resume else ["--session-id", meta["provider_session"]]),
-            "--permission-mode", meta.get("permission") or "default", "--allow-dangerously-skip-permissions", "--allowedTools", "Bash(convos orchestrate:*)",
+            "--permission-mode", perm if (perm := meta.get("permission")) in claude_permissions() else "default", "--allow-dangerously-skip-permissions", "--allowedTools", "Bash(convos orchestrate:*)",
             "--append-system-prompt", preamble(sid, meta),
             "--mcp-config", json.dumps(mcp), "--permission-prompt-tool", "mcp__orchestrate__permission"]
 
@@ -386,6 +389,9 @@ def read(sid, p, offset):
                     set_runtime(sid, "idle", started=True, pid=p["pid"], turns=res.get("num_turns"))
                 # an agent launched before agents could be switched into bypassPermissions takes it only by starting again
                 if e and e.get("type") == "control_response" and e["response"].get("error_code") == "bypass_not_launched": p["bypassable"] = False
+                elif e and e.get("type") == "control_response" and (asked := p.get("asked", {}).pop(e["response"].get("request_id"), None)) and e["response"].get("subtype") == "error": refused(sid, p, *asked, e["response"])
+                # Claude Code names the mode it runs in at every turn, also when it fell back from one this account or model may not use
+                if e and e.get("type") == "system" and e.get("subtype") == "init" and e.get("permissionMode"): settle(sid, p, e["permissionMode"])
                 # Codex names its thread when the first turn starts; later turns resume it
                 if e and e.get("type") == "thread.started" and store.load(sid)["session"].get("provider_session") != e["thread_id"]:
                     store.emit(sid, "meta", "orchestrate", changes=dict(provider_session=e["thread_id"]))
@@ -420,6 +426,9 @@ def permit(sid, mode, confirmed=False):
         restart = live and mode == "bypassPermissions" and not p.get("bypassable")
     if restart and not confirmed: return "confirm"
     if mode == meta.get("permission") and not restart: return "unchanged"
+    with lock(sid):
+        # a switch on its way, before the session shows it, so an older turn's report of the agent's mode cannot undo it (settle)
+        if live and meta["provider"] == "claude-code" and not restart: p.setdefault("asked", {})[rid := f"permission-{time.time_ns()}"] = (meta.get("permission"), mode)
     if mode != meta.get("permission"): store.emit(sid, "meta", "user", changes=dict(permission=mode))
     with lock(sid):
         if not live: return "next turn" if meta["provider"] in TURNS else "next start"
@@ -429,7 +438,7 @@ def permit(sid, mode, confirmed=False):
         # a restart pending only for bypassPermissions is not needed once the user picks another mode
         if restart or p.get("relaunch") == BYPASS: p["relaunch"] = restart and BYPASS
         if restart: return "restart"
-        tell(p, dict(type="control_request", request_id=f"permission-{time.time_ns()}", request=dict(subtype="set_permission_mode", mode=mode)))
+        tell(p, dict(type="control_request", request_id=rid, request=dict(subtype="set_permission_mode", mode=mode)))
     return "now"
 
 def tune(sid, model, effort):
@@ -456,6 +465,23 @@ def restart(sid, why="restarted this session"):
         # one restart covers every reason; a pending one for bypassPermissions also goes ahead at a permission prompt
         p["relaunch"] = p.get("relaunch") or why
         return "after turn" if p["busy"] and not p.get("deaf") else "now"
+
+def refused(sid, p, was, mode, response):
+    """A live Claude Code agent refused to switch its permission. One older than the Claude Code installed now (which offers the
+    mode) restarts on its conversation for it; otherwise the session goes back to the mode the agent still runs in."""
+    print(f"orchestrate: {sid}: its agent refused permission {mode}: {response.get('error', response.get('error_code'))}", file=sys.stderr)
+    if mode in claude_permissions() and p.get("version") != claude_version():
+        p["relaunch"] = p.get("relaunch") or "switched this session's permission"
+    elif store.load(sid)["session"].get("permission") == mode: store.emit(sid, "meta", "orchestrate", changes=dict(permission=was))
+
+def settle(sid, p, mode):
+    """Record the permission a live Claude Code agent reports at the start of a turn when it differs from the session's: it fell
+    back from a mode it may not use. Not while a switch is on its way or a restart will bring the session's mode."""
+    if p.get("asked") or p.get("relaunch") or mode not in claude_permissions(): return
+    meta = store.load(sid)["session"]
+    if mode == meta.get("permission") or meta.get("permission") == "bypassPermissions" and not p.get("bypassable"): return
+    print(f"orchestrate: {sid}: its agent runs in {mode}, not {meta.get('permission')}", file=sys.stderr)
+    store.emit(sid, "meta", "orchestrate", changes=dict(permission=mode))
 
 def switching(sid, meta):
     """A live agent that restarts once its current turn ends ("restarting at prompt": or at its next permission prompt, for
@@ -541,6 +567,7 @@ def spawn(title, cwd, prompt, model=None, effort=None, skills=(), permission=Non
     if parent and (pitem := parent.partition(":")[2]) and pitem not in above["items"]: raise ValueError(f"Parent item {parent} does not exist")
     # a child on the same agent as its parent runs with the parent's permission unless told otherwise
     inherited = above["session"].get("permission") if above and above["session"]["provider"] == provider else None
+    if inherited not in offer["permissions"]: inherited = None
     if (permission := permission or inherited or offer["permissions"][0]) not in offer["permissions"]: raise ValueError(f"{offer['label']} permissions: {', '.join(offer['permissions'])}")
     meta = dict(id=(sid := store.new_id()), title=title.strip() or prompt.strip().splitlines()[0][:80], provider=provider, provider_session=None if provider in ("codex", "antigravity") else str(uuid.uuid4()), model=model, effort=effort or None, cwd=str(Path(cwd).expanduser().resolve()), origin="gui", parent=parent or None, skills=sorted(set(skills) | {"orchestrate"}), permission=permission)
     store.emit(sid, "open", "user", prompt, session=meta)
@@ -588,8 +615,9 @@ def plan_move(s):
             return dict(plan, blocked=f"Another program runs this session headless (pid {headless[0]}); stop it there first")
         pid = max(running, default=None)
         cmd, info = running.get(pid, ""), listed.get(pid, {})
-        # the terminal's flags, else the mode the conversation last ran in, as its transcript records it
-        mode = m[1] if (m := re.search(r"--permission-mode[ =](\S+)", cmd)) else None if cmd else next((e["permissionMode"] for e in reversed(lines) if e.get("permissionMode")), None)
+        # the terminal's flags, else the mode the conversation last ran in, as its transcript records it (a terminal started without
+        # the flag runs in its settings' defaultMode, and Shift+Tab changes it)
+        mode = m[1] if (m := re.search(r"--permission-mode[ =](\S+)", cmd)) else next((e["permissionMode"] for e in reversed(lines) if e.get("permissionMode")), None)
         permission = "bypassPermissions" if "--dangerously-skip-permissions" in cmd or mode == "bypassPermissions" else mode if mode in claude_permissions() else "default"
         model = next((e["message"]["model"] for e in reversed(lines) if e.get("type") == "assistant" and not e.get("isSidechain") and str(e["message"].get("model", "")).startswith("claude-")), None)
         # Claude Code keeps a conversation under the folder it was started in, which --resume must run in; its first entries name
