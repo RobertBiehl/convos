@@ -17,6 +17,9 @@ BODY_LIMIT = 96 << 20  # comment images travel base64-encoded in the request
 SERVER = dict(token=None, port=None, boot=secrets.token_hex(4))
 
 def info_path(): return store.root()/"server.json"
+# the order you gave the session list; sessions you never moved follow it, oldest first
+def order_path(): return store.root()/"order.json"
+def order(): return json.loads(order_path().read_text()) if order_path().exists() else []
 
 def version():
     """Changes when the server restarts or the web app's files change and have settled for 2s: open tabs reload in place, never mid-edit."""
@@ -200,7 +203,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 f.seek(start)
                 data = f.read(end-start+1)
             return self.send(206, data, ctype, [*headers, ("Content-Range", f"bytes {start}-{end}/{size}")])
-        if path == "/api/meta": return self.send(200, dict(providers=runtime.providers(), home=str(Path.home()), image_limit=store.core.ATTACHMENT_LIMIT, body_limit=BODY_LIMIT, recent=sorted({store.peek(i)["session"]["cwd"] for i in store.session_ids() if store.peek(i)})[:30]))
+        if path == "/api/meta": return self.send(200, dict(providers=runtime.providers(), home=str(Path.home()), image_limit=store.core.ATTACHMENT_LIMIT, body_limit=BODY_LIMIT, recent=sorted({store.peek(i)["session"]["cwd"] for i in store.session_ids() if store.peek(i)})[:30], order=order()))
         if path == "/api/skills": return self.send(200, skills(query.get("cwd"), query.get("provider") or "claude-code"))
         if path == "/api/dirs": return self.send(200, dirs(query.get("prefix", "")))
         if path == "/api/collab": return self.send(200, collab())
@@ -213,10 +216,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         for k, v in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"), ("Connection", "keep-alive")): self.send_header(k, v)
         self.end_headers()
-        seen, metas, beat, current, tick = {}, {}, time.monotonic(), None, 0
+        seen, metas, beat, current, tick, sorted_as = {}, {}, time.monotonic(), None, 0, None
         while True:
             events = []
             if tick % 4 == 0 and (v := version()) != current: (events.append(("version", v)), current := v)
+            if (o := order()) != sorted_as: (events.append(("order", o)), sorted_as := o)
             tick += 1
             for sid in store.session_ids():
                 try: mtime = (store.sdir(sid)/"view.json").stat().st_mtime_ns
@@ -242,6 +246,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n) or b"{}")
             path = urllib.parse.urlparse(self.path).path
             if path == "/api/act": return self.send(200, act(body))
+            if path == "/api/order":
+                store.core.atomic_json(order_path(), [i for i in body["order"] if re.fullmatch(r"o[0-9a-f]{11}", i)])
+                return self.send(200, dict(ok=True))
             if path == "/api/convos/sync": return self.send(200, overview.start_sync(bool(body.get("local_only"))))
             if path == "/api/seen":
                 store.mark_seen(body["session"], [i for i in body["items"] if i in store.load(body["session"])["items"]])

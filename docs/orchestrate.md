@@ -283,12 +283,18 @@ The pane scrolls as one: the session opens at its newest chat, a row at its head
 conversation, not record (what lasts belongs in rows and results), so a thread shows its newest
 10 messages; **Show earlier** pages back, and following a link to an older comment reveals it.
 
+**Session order.** The list starts oldest first, with each child session under its parent. Drag a
+session to another place among its siblings, or move the open one with `⌥⇧↑` `⌥⇧↓`; `1`-`9` follow
+the list. Sessions you never moved come after the ones you did, oldest first. The order is a setting
+of this server (`~/.convos/orchestrate/order.json`), so every open tab follows it at once.
+
 A row shows its results on one line, newest first: as many as fit, the selected one always among
 them, and `+N` for the rest. The right pane and Quick Look list them in the same order.
 
 | Keys | Action |
 |---|---|
 | `1`-`9`, `[` `]` | Switch session |
+| `⌥⇧↑` / `⌥⇧↓` | Move the session up / down the list (or drag it) |
 | `j` `k`, `↑` `↓` | Select a row (from the session: the most relevant one) |
 | `⌘↑` / `⌘↓` | First current row (press again for the archive) / last row, following new rows |
 | `Esc` | Leave the row: back to the session, following new rows |

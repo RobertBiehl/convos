@@ -5,7 +5,7 @@ import { html, render, useState, useEffect, useRef, useLayoutEffect } from "/ven
 const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem("orch." + k)); localStorage.setItem("orch." + k, JSON.stringify(v)); } catch { return null; } };
 const S = {
   sessions: [], meta: null, cur: null, detail: {}, sel: {}, collab: null,
-  overlay: null, closed: false, toast: null, pulses: {}, conn: false, askFocus: null, askPick: {}, drafts: {}, attach: {}, drop: false, optimistic: {}, res: {}, shown: {},
+  overlay: null, closed: false, order: [], dropAt: null, toast: null, pulses: {}, conn: false, askFocus: null, askPick: {}, drafts: {}, attach: {}, drop: false, optimistic: {}, res: {}, shown: {},
   seen: store("seen") || {}, prev: {},
 };
 let paint = () => {}, followLatest = () => {}, holdDetail = () => {};
@@ -245,10 +245,12 @@ const G = {
 };
 
 // ---------------------------------------------------------------- derived views
+// your order of the list first, then the sessions you never moved, oldest first; a child session stays under its parent
+const byOrder = () => { const rank = new Map(S.order.map((id, n) => [id, n])); return (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || a.created.localeCompare(b.created); };
 function ordered() {
-  const vis = S.sessions.filter((s) => S.closed || !s.closed || s.id === S.cur), ids = new Set(vis.map((s) => s.id)), kids = {};
+  const vis = S.sessions.filter((s) => S.closed || !s.closed || s.id === S.cur), ids = new Set(vis.map((s) => s.id)), kids = {}, by = byOrder();
   for (const s of vis) { const p = s.parent?.split(":")[0]; (kids[p && ids.has(p) ? p : ""] ||= []).push(s); }
-  const out = [], walk = (k, depth) => (kids[k] || []).sort((a, b) => a.created.localeCompare(b.created)).forEach((s) => { out.push({ s, depth }); walk(s.id, depth + 1); });
+  const out = [], walk = (k, depth) => (kids[k] || []).sort(by).forEach((s) => { out.push({ s, depth, up: k }); walk(s.id, depth + 1); });
   walk("", 0);
   return out;
 }
@@ -353,6 +355,7 @@ function connect() {
   const es = new EventSource("/api/stream");
   es.onopen = () => set({ conn: true });
   es.onerror = () => set({ conn: false });
+  es.addEventListener("order", (e) => set({ order: JSON.parse(e.data) }));
   es.addEventListener("version", (e) => { const v = JSON.parse(e.data); if (!S.version) S.version = v; else if (v !== S.version) reloadInPlace(); });
   // the open session reloads on every change; a board cached from earlier reloads when it fell behind (or its agent received
   // words since), so switching back is current
@@ -557,6 +560,7 @@ function commands() {
     { group: "Items", keys: ["⇧", "E"], label: "Archive every finished row", run: () => archive(true), when: d },
     { group: "Items", keys: ["↵"], label: "Open the selected result (or o)", run: () => openSelected(), when: d },
     { group: "Sessions", keys: ["n"], label: "New session", run: newSession },
+    { group: "Sessions", keys: ["⌥", "⇧", "↑↓"], label: "Move the session up / down the list (or drag it there)", run: () => shiftSession(-1), when: s },
     { group: "Sessions", keys: ["r"], label: "Resume session", run: () => act({ kind: "resume" }, "Resuming…"), when: s && s.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" },
     { group: "Sessions", keys: ["x"], label: "Stop session", run: () => act({ kind: "stop" }, "Stopping…"), when: s && s.origin === "gui" && s.live },
     { group: "Sessions", keys: ["⇧", "R"], label: "Restart session on its conversation (applies an agent update)", run: restartSession, when: s && s.agent },
@@ -568,6 +572,33 @@ function commands() {
     { group: "View", keys: ["?"], label: "Keyboard shortcuts", run: () => set({ overlay: { kind: "help" } }) },
   ];
 }
+// moves a session to just before or after a sibling in your order: the list changes at once and steps back if saving fails
+async function place(id, to, after) {
+  const was = S.order, all = [...S.sessions].sort(byOrder()).map((s) => s.id).filter((x) => x !== id);
+  all.splice(all.indexOf(to) + (after ? 1 : 0), 0, id);
+  set({ order: all });
+  try { await api.post("/api/order", { order: all }); } catch (e) { set({ order: was }); fail(e); }
+}
+function shiftSession(delta) {
+  const rows = ordered(), me = rows.find((r) => r.s.id === S.cur), sibs = rows.filter((r) => r.up === me?.up), to = sibs[sibs.indexOf(me) + delta];
+  if (me && to) place(me.s.id, to.s.id, delta > 0);
+}
+// a dragged session lands beside the hovered row's ancestor that shares its parent: before it from that row's top half, after its
+// whole subtree from anywhere lower; one line shows the spot, at the indent the session lands on
+let dragged = null;
+function dragOver(e, rows, i) {
+  const me = rows.find((r) => r.s.id === dragged), at = (id) => rows.findIndex((r) => r.s.id === id);
+  let j = i;
+  while (me && j >= 0 && rows[j].up !== me.up) j = rows[j].up ? at(rows[j].up) : -1;
+  if (!me || j < 0 || rows[j] === me) return S.dropAt && set({ dropAt: null });
+  e.preventDefault();
+  const r = e.currentTarget.getBoundingClientRect(), after = i !== j || e.clientY > r.top + r.height / 2;
+  let end = j; while (after && rows[end + 1]?.depth > rows[j].depth) end++;
+  const list = e.currentTarget.parentElement, el = (n) => list.querySelector(`[data-session="${rows[n].s.id}"]`).getBoundingClientRect(), top = list.getBoundingClientRect();
+  const y = Math.round((after ? el(end).bottom : el(j).top) - top.top + list.scrollTop), x = Math.round(el(j).left - top.left);
+  if (S.dropAt?.y !== y || S.dropAt.x !== x) set({ dropAt: { to: rows[j].s.id, after, y, x } });
+}
+function dropped(e) { e.preventDefault(); const d = S.dropAt; set({ dropAt: null }); if (d && dragged) place(dragged, d.to, d.after); dragged = null; }
 function cycle(delta) { const o = ordered(), i = o.findIndex((r) => r.s.id === S.cur); if (o.length) go(o[(i + delta + o.length) % o.length].s.id); }
 // every "needs you" signal lands here: the session, the row the question is on, and the question itself, ready for 1-9
 async function needYou(sid = S.cur, ask = null) {
@@ -592,8 +623,8 @@ function onKey(e) {
     "Meta+ArrowDown": () => { move(1e9); followLatest(); }, "Meta+ArrowUp": top, "End": () => { move(1e9); followLatest(); }, "Home": top,
     "Meta+ArrowRight": () => moveResult(1e9), "Meta+ArrowLeft": () => moveResult(-1e9),
     "Alt+ArrowDown": () => move(10), "Alt+ArrowUp": () => move(-10), "PageDown": () => move(10), "PageUp": () => move(-10),
-    "Meta+[": () => cycle(-1), "Meta+]": () => cycle(1), "Meta+Enter": () => openSelected(),
-  }[`${e.metaKey ? "Meta+" : ""}${e.altKey ? "Alt+" : ""}${k}`];
+    "Meta+[": () => cycle(-1), "Meta+]": () => cycle(1), "Meta+Enter": () => openSelected(), "Alt+Shift+ArrowUp": () => shiftSession(-1), "Alt+Shift+ArrowDown": () => shiftSession(1),
+  }[`${e.metaKey ? "Meta+" : ""}${e.altKey ? "Alt+" : ""}${e.shiftKey && k.startsWith("Arrow") ? "Shift+" : ""}${k}`];
   if (native) { e.preventDefault(); return native(); }
   if (mod || e.altKey) return;
   const d = det(), it = selected(), s = cur();
@@ -637,10 +668,11 @@ function Sidebar() {
   const rows = ordered(), closedCount = S.sessions.filter((s) => s.closed).length;
   return html`<aside class="side">
     <h6><span class="grow">Sessions</span><${Hot} k="n">new<//></h6>
-    <div class="sessions">
+    <div class="sessions" onDragLeave=${(e) => !e.currentTarget.contains(e.relatedTarget) && set({ dropAt: null })}>
       ${rows.map(({ s, depth }, i) => {
         const unread = s.id !== S.cur && s.seq > (S.seen[s.id] || 0);
-        return html`<div key=${s.id} data-session=${s.id} class="srow ${s.id === S.cur ? "cur" : ""} ${s.closed ? "closed" : ""} ${depth ? "child" : ""}" style=${depth > 1 ? { marginLeft: `${depth * 14}px` } : null} onClick=${() => go(s.id)}>
+        return html`<div key=${s.id} data-session=${s.id} class="srow ${s.id === S.cur ? "cur" : ""} ${s.closed ? "closed" : ""} ${depth ? "child" : ""}" style=${depth > 1 ? { marginLeft: `${depth * 14}px` } : null} onClick=${() => go(s.id)}
+          draggable="true" onDragStart=${(e) => { dragged = s.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", s.id); }} onDragOver=${(e) => dragOver(e, rows, i)} onDrop=${dropped} onDragEnd=${() => { dragged = null; set({ dropAt: null }); }}>
           <${SI} s=${s.status} />
           <div style="min-width:0">
             <div class="title">${s.title}</div>
@@ -650,6 +682,7 @@ function Sidebar() {
           <div class="right">${i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${s.asks ? html`<button class="badge" title="Go to what needs you" onClick=${(e) => { e.stopPropagation(); needYou(s.id); }}>${s.asks}</button>` : unread ? html`<span class="unread" />` : null}${s.live ? html`<span class="dot live" title="live" />` : null}</div>
         </div>`;
       })}
+      ${S.dropAt ? html`<div class="dropline" style=${{ top: `${S.dropAt.y}px`, left: `${S.dropAt.x}px` }} />` : null}
       ${!rows.length ? html`<div class="empty">No sessions yet.<br />Press ${K("n")} to start one, or type <code>/orchestrate</code> in any agent session.</div>` : null}
     </div>
     ${closedCount ? html`<h6 style="margin-bottom:12px"><span class="grow">${closedCount} closed</span><${Hot} k=".">${S.closed ? "hide" : "show"}<//></h6>` : null}
@@ -1415,6 +1448,7 @@ function App() {
   addEventListener("keydown", onKey);
   try {
     [S.meta] = await Promise.all([api.get("/api/meta"), loadSessions()]);
+    S.order = S.meta.order || [];
     S.sessions.forEach((s) => { S.prev[s.id] = s.status; });
     const r = restored();
     if (r) Object.assign(S, { sel: r.sel || {}, res: r.res || {}, closed: r.closed, drafts: r.drafts || {}, shown: r.shown || {}, restore: r });
