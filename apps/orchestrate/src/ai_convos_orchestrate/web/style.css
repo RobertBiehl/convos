@@ -502,6 +502,20 @@ button.badge { cursor: pointer; }
 @keyframes toast { from { opacity: 0; transform: translate(-50%, 10px); } }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .22s; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+/* phone panes slide like a native stack (slide() in app.js): in pushes the new pane over the old, out slides the top one away */
+@media (max-width: 860px) { .main > * { view-transition-name: pane; } .top { view-transition-name: topbar; } }
+:root[data-slide]::view-transition-old(topbar) { display: none; }
+:root[data-slide]::view-transition-new(topbar) { animation: none; }
+:root[data-slide]::view-transition-old(pane), :root[data-slide]::view-transition-new(pane) { animation: .3s cubic-bezier(.25, .8, .25, 1) both; mix-blend-mode: normal; }
+:root[data-slide="in"]::view-transition-old(pane) { animation-name: pane-under; }
+:root[data-slide="in"]::view-transition-new(pane) { animation-name: pane-push; box-shadow: -10px 0 28px rgb(0 0 0 / .28); }
+:root[data-slide="out"]::view-transition-old(pane) { animation-name: pane-pop; box-shadow: -10px 0 28px rgb(0 0 0 / .28); z-index: 1; }
+:root[data-slide="out"]::view-transition-new(pane) { animation-name: pane-back; }
+@keyframes pane-push { from { transform: translateX(100%); } }
+@keyframes pane-pop { to { transform: translateX(100%); } }
+@keyframes pane-under { to { transform: translateX(-28%); opacity: .6; } }
+@keyframes pane-back { from { transform: translateX(-28%); opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
 @media (max-width: 1100px) { .main { grid-template-columns: 220px 1fr 320px; } }
 
 /* the home network: Localhost [switch] LAN, and the address it listens on */

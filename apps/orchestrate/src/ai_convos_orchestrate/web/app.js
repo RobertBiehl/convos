@@ -16,10 +16,17 @@ S.pane = NARROW.matches && history.state?.pane || "sessions";
 const set = (patch) => { const had = !!S.overlay; Object.assign(S, typeof patch === "function" ? patch(S) : patch); if (NARROW.matches && had !== !!S.overlay) overlayStep(!had); paint(); };
 const step = (state) => history.pushState({ ...state, d: (history.state?.d || 0) + 1 }, "", location.hash);
 function overlayStep(open) { if (open) step({ pane: S.pane, ov: 1 }); else if (history.state?.ov) history.back(); }
-function show(pane) { if (NARROW.matches && pane !== S.pane) { step({ pane }); S.pane = pane; paint(); } }
+// one view transition at a time: a step that runs inside another (go() moving to the board) joins it
+let moving = null;
+const transition = (fn) => { if (moving || !document.startViewTransition) return fn(); moving = document.startViewTransition(() => new Promise((r) => { fn(); setTimeout(r, 30); })); moving.finished.finally(() => { moving = null; delete document.documentElement.dataset.slide; }); };
+// panes slide like a native stack: a step in pushes the new pane from the right, a step out slides the pane away to the right
+const DEPTH = { sessions: 0, board: 1, detail: 2 };
+const slide = (pane, fn) => { document.documentElement.dataset.slide = DEPTH[pane] > DEPTH[S.pane] ? "in" : "out"; transition(fn); };
+function show(pane) { if (NARROW.matches && pane !== S.pane) slide(pane, () => { step({ pane }); S.pane = pane; paint(); }); }
 // the back arrow: the previous entry when we made one, otherwise (a reload deep in the stack) the parent pane in place
-function up() { if (history.state?.d > 0) return history.back(); S.pane = PARENT[S.pane] || "sessions"; history.replaceState({ pane: S.pane, d: 0 }, "", location.hash); paint(); }
-addEventListener("popstate", (e) => set({ pane: e.state?.pane || "sessions", overlay: null }));
+function up() { if (history.state?.d > 0) return history.back(); const pane = PARENT[S.pane] || "sessions"; slide(pane, () => { S.pane = pane; history.replaceState({ pane, d: 0 }, "", location.hash); paint(); }); }
+// the browser's own back swipe (iOS) already animated the step, so it lands without a second slide
+addEventListener("popstate", (e) => { const pane = e.state?.pane || "sessions", land = () => set({ pane, overlay: null }); return NARROW.matches && pane !== S.pane && !e.hasUAVisualTransition ? slide(pane, land) : land(); });
 NARROW.addEventListener("change", () => paint());
 const keyStack = [];
 const useKeys = (fn) => useEffect(() => { keyStack.push(fn); return () => keyStack.splice(keyStack.indexOf(fn), 1); }, [fn]);
@@ -358,7 +365,7 @@ function go(sid, nav = true) {
     history.replaceState(history.state, "", `#${sid}`);
     paint();
   };
-  if (document.startViewTransition && S.cur && sid !== S.cur) document.startViewTransition(() => new Promise((r) => { apply(); setTimeout(r, 30); }));
+  if (S.cur && sid !== S.cur || board && NARROW.matches) transition(apply);
   else apply();
 }
 // selection: a row (the right pane shows the item) or none (the right pane shows the session); each row remembers its result
