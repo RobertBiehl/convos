@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Orchestrate offers the permission modes the installed Claude Code takes, read from its `--help`, so Claude Code sessions can run in `auto` (and `dontAsk`). A new session starts in `auto`, as a terminal session does, when the installed Claude Code offers it; a started one switches into it in place, and a terminal session in auto keeps it when moved into orchestrate, also when auto came from its settings or Shift+Tab. The board shows the mode the agent reports at each turn, so a fallback (auto unavailable for the plan or model) or a refused switch no longer leaves it showing a mode the agent does not run in.
+- Orchestrate on your phone: a **Localhost · LAN** switch in the top bar opens the IDE to your home network over HTTPS, with a self-signed certificate whose fingerprint the IDE shows. A QR code pairs a device, and each device gets its own key. The IDE lists connected devices and disconnects one or all at once. Only this computer can change the setting.
+- Orchestrate is usable on a phone. A narrow screen shows one pane at a time (sessions, board, then a row or the session chat), and back steps out. It has full-width answer buttons, a send button and full-screen dialogs.
 
 ## 0.12.2
 

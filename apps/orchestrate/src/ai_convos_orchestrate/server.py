@@ -1,22 +1,117 @@
 """Local IDE server: the web app, a JSON API, and server-sent events.
 
-Binds loopback only. Every API request needs the per-server token (set as a SameSite=Strict cookie by
+Binds loopback. Every API request needs the per-server token (set as a SameSite=Strict cookie by
 the launch URL), a loopback Host header, and, for writes, a custom header no cross-site form can send.
+The user can turn on a second listener on this computer's home-network IPv4 address (a phone on the
+same Wi-Fi): it has its own token, answers private addresses only, and cannot change the network setting.
 """
-import base64, collections, faulthandler, hashlib, hmac, http.server, json, os, re, secrets, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, webbrowser
+import base64, collections, faulthandler, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, webbrowser
 from pathlib import Path
 from . import store, runtime, channels, overview, transcripts
 
 WEB = Path(__file__).with_name("web")
-STATIC = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/vendor/preact-htm.js": "vendor/preact-htm.js"}
+STATIC = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/vendor/preact-htm.js": "vendor/preact-htm.js", "/vendor/qrcode.js": "vendor/qrcode.js"}
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 SAFE_INLINE = re.compile(r"^(image/(png|jpeg|gif|webp|avif)|application/pdf|text/plain|text/markdown|text/html|application/json|video/(mp4|webm|ogg|quicktime)|audio/mpeg)$")
 # an agent's HTML page runs its own scripts (tooltips, tables) in an opaque origin: no cookie, no API, no other result
 PAGE = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
 BODY_LIMIT = 96 << 20  # comment images travel base64-encoded in the request
-SERVER = dict(token=None, port=None, boot=secrets.token_hex(4))
+SERVER = dict(token=None, port=None, boot=secrets.token_hex(4), lan=None, lan_ip=None, lan_on=False, lan_token=None, lan_error=None, devices={}, seen={}, live=collections.Counter(), fingerprint=None)
 
 def info_path(): return store.root()/"server.json"
+
+# the home network: off unless the user turns it on in the IDE, and then an HTTPS listener on the one address this computer uses
+# toward its router. Its link only pairs: each phone that opens it gets a device key of its own (the file keeps only its hash), so
+# the user sees every device and disconnects one, or all, without touching this computer's tabs.
+def net_path(): return store.root()/"network.json"
+def net_settings():
+    try: return {"devices": {}, **json.loads(net_path().read_text())}
+    except (OSError, ValueError): return dict(lan=False, token=None, devices={})
+
+def net_save(s):
+    store.core.atomic_json(net_path(), s)
+    os.chmod(net_path(), 0o600)
+    SERVER.update(lan_on=s["lan"], lan_token=s["token"], devices=s["devices"])
+
+def digest(secret): return hashlib.sha256(secret.encode()).hexdigest()
+UA = (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Macintosh", "Mac"), ("Windows", "Windows"), ("Linux", "Linux"))
+BROWSER = (("EdgA", "Edge"), ("Edg/", "Edge"), ("SamsungBrowser", "Samsung Internet"), ("FxiOS", "Firefox"), ("Firefox", "Firefox"), ("CriOS", "Chrome"), ("Chrome", "Chrome"), ("Safari", "Safari"))
+def device_name(ua): return f"{next((n for k, n in UA if k in ua), 'Device')} ({next((n for k, n in BROWSER if k in ua), 'browser')})"
+
+def pair(ua, ip):
+    """A device opened the pairing link: it gets its own key, returned as its cookie value."""
+    did, secret, s = secrets.token_hex(6), secrets.token_urlsafe(24), net_settings()
+    net_save({**s, "devices": {**s["devices"], did: dict(hash=digest(secret), name=device_name(ua), ip=ip, paired=store.now())}})
+    return f"{did}.{secret}"
+
+def tls_context(ip):
+    """HTTPS for the LAN: a self-signed certificate for this address (ECDSA P-256, SHA-256, serverAuth, 397 days, as iOS demands),
+    made once per address and renewed a month before it ends. Phones warn about it once; the IDE shows its fingerprint to check."""
+    import datetime, ssl
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    tls, now = store.root()/"tls", datetime.datetime.now(datetime.timezone.utc)
+    try: cert = x509.load_pem_x509_certificate((tls/"cert.pem").read_bytes())
+    except (OSError, ValueError): cert = None
+    if not cert or ipaddress.ip_address(ip) not in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.IPAddress) or cert.not_valid_after_utc - now < datetime.timedelta(days=30):
+        key, name = ec.generate_private_key(ec.SECP256R1()), x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Convos Orchestrate {ip}")])
+        usage = x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False, data_encipherment=False, key_agreement=False, key_cert_sign=False, crl_sign=False, encipher_only=False, decipher_only=False)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(minutes=5)).not_valid_after(now + datetime.timedelta(days=397))
+                .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(ip))]), critical=False).add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .add_extension(usage, critical=True).add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False).sign(key, hashes.SHA256()))
+        store.core.secure_dir(tls)
+        (tls/"key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        os.chmod(tls/"key.pem", 0o600)
+        (tls/"cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(tls/"cert.pem", tls/"key.pem")
+    SERVER["fingerprint"] = cert.fingerprint(hashes.SHA256()).hex(":").upper()
+    return ctx
+
+def lan_address():
+    """This computer's IPv4 address toward its default route, if it is a private one (a home network). A UDP connect sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try: probe.connect(("192.0.2.1", 9))
+        except OSError: return None
+        ip = probe.getsockname()[0]
+    return ip if (a := ipaddress.ip_address(ip)).is_private and not a.is_loopback and not a.is_link_local else None
+
+NET_LOCK = threading.Lock()
+def lan_listen():
+    with NET_LOCK: return lan_switch()
+
+def lan_switch():
+    """Start, move (the address changed, e.g. a new DHCP lease) or stop the LAN listener to match the setting."""
+    ip = lan_address() if SERVER["lan_on"] else None
+    if SERVER["lan"] and SERVER["lan_ip"] == ip: return
+    if old := SERVER["lan"]: (old.shutdown(), old.server_close())
+    SERVER.update(lan=None, lan_ip=None, lan_error=None if ip or not SERVER["lan_on"] else "This computer has no home-network IPv4 address right now")
+    if not ip: return
+    try: httpd = http.server.ThreadingHTTPServer((ip, SERVER["port"]), Handler)
+    except OSError as error: return SERVER.update(lan_error=f"Cannot listen on {ip}:{SERVER['port']}: {error.strerror}")
+    # the TLS handshake runs in each connection's own thread (Handler.setup), so a slow or refusing client never holds up the rest;
+    # a phone that has not yet accepted the certificate, or a plain-HTTP request, just ends its own connection, without a log
+    httpd.socket = tls_context(ip).wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
+    httpd.daemon_threads, httpd.lan, httpd.handle_error = True, True, lambda request, address: None
+    threading.Thread(target=httpd.serve_forever, daemon=True, name="orchestrate-lan").start()
+    SERVER.update(lan=httpd, lan_ip=ip)
+
+def network(local):
+    """The network setting as the IDE shows it. Only this computer's own tabs get the pairing link and the devices, never the LAN."""
+    on, ip, port, now = SERVER["lan_on"], SERVER["lan_ip"], SERVER["port"], time.time()
+    devices = [dict(id=did, name=d["name"], ip=SERVER["seen"].get(did, (0, d["ip"]))[1], paired=d["paired"], seen=SERVER["seen"].get(did, (None,))[0], live=SERVER["live"][did]) for did, d in SERVER["devices"].items()]
+    return dict(lan=on, ip=ip, port=port, client="local" if local else "lan", error=SERVER["lan_error"], secure=True) | (dict(url=ip and f"https://{ip}:{port}/?t={SERVER['lan_token']}", fingerprint=ip and SERVER["fingerprint"], devices=sorted(devices, key=lambda d: d["paired"]), tabs=SERVER["live"]["local"], now=now) if local else {})
+
+def set_network(body):
+    """Turn the LAN on or off, make a new pairing link, or disconnect one device or all (which also makes a new link)."""
+    s, off = net_settings(), body.get("disconnect")
+    devices = {} if off == "all" else {k: v for k, v in s["devices"].items() if k != off}
+    net_save(dict(lan=bool(body.get("lan", s["lan"])), token=secrets.token_urlsafe(24) if body.get("rotate") or off == "all" or not s["token"] else s["token"], devices=devices))
+    lan_listen()
 
 def version():
     """Changes when the server restarts or the web app's files change and have settled for 2s: open tabs reload in place, never mid-edit."""
@@ -159,20 +254,48 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def setup(self):
+        if getattr(self.server, "lan", False):
+            self.request.settimeout(15)
+            self.request.do_handshake()
+            self.request.settimeout(None)
+        super().setup()
+
+    @property
+    def lan(self): return getattr(self.server, "lan", False)
+
+    def cookie(self): return dict(p.strip().split("=", 1) for p in (self.headers.get("Cookie") or "").split(";") if "=" in p).get("orchestrate", "")
+
+    def device(self):
+        """The paired device a LAN request comes from, by its own key, or None (never paired, or disconnected since)."""
+        did, _, secret = self.cookie().partition(".")
+        d = SERVER["devices"].get(did)
+        return did if d and secret and hmac.compare_digest(d["hash"], digest(secret)) else None
+
+    def hosts(self):
+        """The Host values this listener answers: loopback names, or the LAN address while the user keeps the LAN on, to private peers.
+        A connection kept open from before the LAN was turned off or moved gets nothing."""
+        if not self.lan: return {f"127.0.0.1:{SERVER['port']}", f"localhost:{SERVER['port']}"}
+        return {f"{SERVER['lan_ip']}:{SERVER['port']}"} if SERVER["lan"] is self.server and ipaddress.ip_address(self.client_address[0]).is_private else set()
+
+    def token(self): return (SERVER["lan_token"] if self.lan else SERVER["token"]) or ""
+
     def trusted(self):
-        host_ok = self.headers.get("Host") in (f"127.0.0.1:{SERVER['port']}", f"localhost:{SERVER['port']}")
-        origin = self.headers.get("Origin")
-        origin_ok = origin is None or origin in (f"http://127.0.0.1:{SERVER['port']}", f"http://localhost:{SERVER['port']}")
-        cookie = dict(p.strip().split("=", 1) for p in (self.headers.get("Cookie") or "").split(";") if "=" in p).get("orchestrate", "")
-        return host_ok and origin_ok and hmac.compare_digest(cookie, SERVER["token"])
+        origin, hosts = self.headers.get("Origin"), self.hosts()
+        if self.headers.get("Host") not in hosts or not (origin is None or origin in {f"{'https' if self.lan else 'http'}://{h}" for h in hosts}): return False
+        if not self.lan: return bool(self.token()) and hmac.compare_digest(self.cookie(), self.token())
+        if did := self.device(): SERVER["seen"][did] = (time.time(), self.client_address[0])
+        return bool(did)
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
-        if self.headers.get("Host") not in (f"127.0.0.1:{SERVER['port']}", f"localhost:{SERVER['port']}"): return self.send(421, {"error": "wrong host"})
+        if self.headers.get("Host") not in self.hosts(): return self.send(421, {"error": "wrong host"})
         if url.path == "/" and "t" in query:
-            if not hmac.compare_digest(query["t"], SERVER["token"]): return self.send(403, {"error": "bad token"})
-            return self.send(303, b"", "text/plain", [("Location", "/"), ("Set-Cookie", f"orchestrate={SERVER['token']}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000")])
+            if not self.token() or not hmac.compare_digest(query["t"], self.token()): return self.send(403, {"error": "bad token"})
+            # on the LAN the link pairs this device (one already paired keeps its key); on this computer it is the session token
+            value = (self.cookie() if self.device() else pair(self.headers.get("User-Agent", ""), self.client_address[0])) if self.lan else self.token()
+            return self.send(303, b"", "text/plain", [("Location", "/"), ("Set-Cookie", f"orchestrate={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000{'; Secure' if self.lan else ''}")])
         if url.path in STATIC:
             path = WEB/STATIC[url.path]
             return self.send(200, path.read_bytes(), TYPES[path.suffix], [("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self'; object-src 'self'")])
@@ -206,6 +329,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/collab": return self.send(200, collab())
         if path == "/api/convos": return self.send(200, overview.overview(query.get("fresh") == "1"))
         if path == "/api/codex/resets": return self.send(200, runtime.codex_resets())
+        if path == "/api/network": return self.send(200, network(not self.lan))
         if path == "/api/stream": return self.stream()
         self.send(404, {"error": "not found"})
 
@@ -213,9 +337,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         for k, v in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"), ("Connection", "keep-alive")): self.send_header(k, v)
         self.end_headers()
+        # an open stream is a connected client: the IDE counts this computer's tabs and shows each device as live
+        who = self.device() if self.lan else "local"
+        SERVER["live"][who] += 1
+        try: self.events()
+        finally: SERVER["live"][who] -= 1
+
+    def events(self):
         seen, metas, beat, current, tick = {}, {}, time.monotonic(), None, 0
         while True:
             events = []
+            # a device's stream ends once the user disconnects it or turns the LAN off
+            if tick % 4 == 0 and self.lan and not self.trusted(): return setattr(self, "close_connection", True)
             if tick % 4 == 0 and (v := version()) != current: (events.append(("version", v)), current := v)
             tick += 1
             for sid in store.session_ids():
@@ -243,6 +376,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             path = urllib.parse.urlparse(self.path).path
             if path == "/api/act": return self.send(200, act(body))
             if path == "/api/convos/sync": return self.send(200, overview.start_sync(bool(body.get("local_only"))))
+            # who may reach this server is decided at the computer, never from the network it would open to
+            if path == "/api/network": return self.send(403, {"error": "Change the network setting on the computer itself"}) if self.lan else (set_network(body), self.send(200, network(True)))[1]
             if path == "/api/seen":
                 store.mark_seen(body["session"], [i for i in body["items"] if i in store.load(body["session"])["items"]])
                 return self.send(200, dict(ok=True))
@@ -293,8 +428,10 @@ def nudge(sid, items):
 
 def pump():
     """Retry delivery to joined sessions, tell parents about their children, and keep managed runtime truthful."""
-    last, recover_at = {sid: store.status(s) for sid in store.session_ids() if (s := store.peek(sid))}, 0
+    last, recover_at, net_at = {sid: store.status(s) for sid in store.session_ids() if (s := store.peek(sid))}, 0, 0
     while True:
+        # the LAN listener follows this computer's address: a new Wi-Fi or DHCP lease moves it, losing the network stops it
+        if time.monotonic() >= net_at: (net_at := time.monotonic()+15, lan_listen())
         # startup's archive work runs here, so the IDE serves even while another process holds the archive;
         # a held archive makes each try wait 30 s, so retry once a minute rather than starve the IDE's own writes
         if recover_at is not None and time.monotonic() >= recover_at:
@@ -348,6 +485,9 @@ def serve(port=7311, open_browser=True):
     httpd.daemon_threads = True
     store.core.atomic_json(info_path(), dict(pid=os.getpid(), port=SERVER["port"], token=SERVER["token"]))
     os.chmod(info_path(), 0o600)
+    SERVER.update(lan_on=(net := net_settings())["lan"], lan_token=net["token"], devices=net["devices"])
+    lan_listen()
+    if SERVER["lan_ip"]: print(f"Orchestrate also on the home network at https://{SERVER['lan_ip']}:{SERVER['port']}/ (pair a phone from the IDE)", flush=True)
     # `kill -USR1 PID` prints every thread's stack to the server log: what a stalled server waits on
     faulthandler.register(signal.SIGUSR1, all_threads=True)
     threading.Thread(target=pump, daemon=True, name="orchestrate-pump").start()

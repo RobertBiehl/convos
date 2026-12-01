@@ -9,7 +9,18 @@ const S = {
   seen: store("seen") || {}, prev: {},
 };
 let paint = () => {}, followLatest = () => {}, holdDetail = () => {};
-const set = (patch) => { Object.assign(S, typeof patch === "function" ? patch(S) : patch); paint(); };
+// a phone shows one pane at a time: sessions, a session's board, or the detail of a row or the session (its chat). Each step in is a
+// history entry, so the back gesture steps out; an overlay (a preview, a dialog) is one too, so back closes it first
+const NARROW = matchMedia("(max-width: 860px)"), PARENT = { detail: "board", board: "sessions" };
+S.pane = NARROW.matches && history.state?.pane || "sessions";
+const set = (patch) => { const had = !!S.overlay; Object.assign(S, typeof patch === "function" ? patch(S) : patch); if (NARROW.matches && had !== !!S.overlay) overlayStep(!had); paint(); };
+const step = (state) => history.pushState({ ...state, d: (history.state?.d || 0) + 1 }, "", location.hash);
+function overlayStep(open) { if (open) step({ pane: S.pane, ov: 1 }); else if (history.state?.ov) history.back(); }
+function show(pane) { if (NARROW.matches && pane !== S.pane) { step({ pane }); S.pane = pane; paint(); } }
+// the back arrow: the previous entry when we made one, otherwise (a reload deep in the stack) the parent pane in place
+function up() { if (history.state?.d > 0) return history.back(); S.pane = PARENT[S.pane] || "sessions"; history.replaceState({ pane: S.pane, d: 0 }, "", location.hash); paint(); }
+addEventListener("popstate", (e) => set({ pane: e.state?.pane || "sessions", overlay: null }));
+NARROW.addEventListener("change", () => paint());
 const keyStack = [];
 const useKeys = (fn) => useEffect(() => { keyStack.push(fn); return () => keyStack.splice(keyStack.indexOf(fn), 1); }, [fn]);
 
@@ -17,8 +28,11 @@ const api = {
   async get(p) { const r = await fetch(p); if (r.status === 401) return locked(); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; },
   async post(p, b) { const r = await fetch(p, { method: "POST", headers: { "Content-Type": "application/json", "X-Orchestrate": "1" }, body: JSON.stringify(b) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; },
 };
+const viaLan = !["127.0.0.1", "localhost"].includes(location.hostname);
 function locked() {
-  document.getElementById("app").innerHTML = `<div class="empty" style="margin-top:22vh;font-size:14px;line-height:1.9"><b style="font-size:16px;color:var(--text)">This tab is not signed in to Orchestrate</b><br>Open it with <code>convos orchestrate open</code> in a terminal;<br>it prints and opens a link that signs this browser in.</div>`;
+  document.getElementById("app").innerHTML = viaLan
+    ? `<div class="empty" style="margin-top:22vh;font-size:15px;line-height:1.8;padding:0 22px"><b style="font-size:17px;color:var(--text)">This device is not paired with Orchestrate</b><br>It was never paired, or it was disconnected. On your computer, switch Orchestrate to <b>LAN</b> in its top bar and scan the QR code it shows.</div>`
+    : `<div class="empty" style="margin-top:22vh;font-size:14px;line-height:1.9"><b style="font-size:16px;color:var(--text)">This tab is not signed in to Orchestrate</b><br>Open it with <code>convos orchestrate open</code> in a terminal;<br>it prints and opens a link that signs this browser in.</div>`;
   throw new Error("unauthorized");
 }
 const toast = (text, err = false) => { const t = { text, err, n: Math.random() }; set({ toast: t }); setTimeout(() => S.toast === t && set({ toast: null }), err ? 6000 : 3200); };
@@ -149,6 +163,7 @@ async function follow(ref) {
   }
   const x = kind === "i" ? d.items[id] : kind === "c" ? d.comments[id] : kind === "q" ? d.asks[id] : null;
   S.sel[sid] = kind === "i" ? id : x?.target || null;
+  if (kind === "i" || kind === "c") show("detail");
   // a comment older than the visible chat is revealed, with everything after it
   if (kind === "c" && x) { const list = commentsFor(d, x.target || null), key = `${sid}:${x.target || ""}`; S.shown[key] = Math.max(S.shown[key] || CHAT_PAGE, list.length - list.findIndex((c) => c.id === id)); }
   paint();
@@ -192,6 +207,11 @@ const G = {
   page: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8.5h18M9.5 12.5 7 15l2.5 2.5M14.5 12.5 17 15l-2.5 2.5"/></svg>`,
   pdf: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 3h8l4 4v14H6z" stroke-linejoin="round"/><path d="M9 13h6M9 16.5h4"/></svg>`,
   link: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" stroke-linecap="round"/></svg>`,
+  send: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3.5M3.8 7.6 8 3.4l4.2 4.2"/></svg>`,
+  back: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 5 8l5 5"/></svg>`,
+  plus: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>`,
+  lock: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg>`,
+  wifi: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 6.2a8.5 8.5 0 0 1 12 0M4.2 8.6a5.3 5.3 0 0 1 7.6 0M6.4 11a2.2 2.2 0 0 1 3.2 0"/><circle cx="8" cy="13.1" r=".6" fill="currentColor"/></svg>`,
   logo: html`<svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="var(--raise)" stroke="var(--line2)"/><circle cx="10" cy="16" r="3.4" fill="var(--accent)"/><circle cx="22" cy="9" r="3" fill="var(--done)"/><circle cx="22" cy="23" r="3" fill="var(--input)"/><path d="M13 15l6-4.5M13 17l6 4.5" stroke="var(--faint)" stroke-width="1.6"/></svg>`,
 };
 
@@ -264,7 +284,8 @@ const resultsFor = (d, target) => Object.values(d.attachments).filter((a) => (a.
 const blobUrl = (a) => a.src || `/api/blob/${a.hash}?mime=${encodeURIComponent(a.mime || "")}&name=${encodeURIComponent(a.name)}`;
 // agents often write JSON on one line; it reads indented, or as written when it does not parse
 const readable = (a, t) => { if (t === null || !/json/.test(a.mime || "")) return t; try { return JSON.stringify(JSON.parse(t), null, 2); } catch { return t; } };
-const copyText = (t) => navigator.clipboard.writeText(t).then(() => toast("Copied"), fail);
+// outside a secure context (a page served over plain HTTP from another address) there is no clipboard API: selection copy still works
+const copyText = (t) => (navigator.clipboard ? navigator.clipboard.writeText(t) : new Promise((ok, no) => { const a = Object.assign(document.createElement("textarea"), { value: t }); document.body.append(a); a.select(); const done = document.execCommand("copy"); a.remove(); done ? ok() : no(new Error("This browser does not allow copying here")); })).then(() => toast("Copied"), fail);
 const pulse = (id, kind) => { S.pulses[id] = { kind, n: (S.pulses[id]?.n || 0) + 1, at: Date.now() }; };
 
 // ---------------------------------------------------------------- data flow
@@ -297,7 +318,8 @@ function upsert(s) {
 function connect() {
   const es = new EventSource("/api/stream");
   es.onopen = () => set({ conn: true });
-  es.onerror = () => set({ conn: false });
+  // a stream that ends because this device was disconnected (or the link renewed) shows how to sign in again, not "reconnecting"
+  es.onerror = () => { set({ conn: false }); fetch("/api/meta").then((r) => r.status === 401 && (es.close(), locked())).catch(() => {}); };
   es.addEventListener("version", (e) => { const v = JSON.parse(e.data); if (!S.version) S.version = v; else if (v !== S.version) reloadInPlace(); });
   // the open session reloads on every change; a board cached from earlier reloads when it fell behind (or its agent received
   // words since), so switching back is current
@@ -323,14 +345,17 @@ function restored() {
 }
 
 // ---------------------------------------------------------------- navigation and actions
-function go(sid) {
+// nav: a choice the user made, which on a phone opens the session's board (boot picks a session quietly, the list stays in front)
+function go(sid, nav = true) {
   if (!sid) return;
+  const board = nav && (sid !== S.cur || S.pane === "sessions");
   const apply = () => {
     S.cur = sid; S.askFocus = null;
+    if (board) show("board");
     const known = S.sessions.find((x) => x.id === sid);
     if (!S.detail[sid] || behind(known)) loadDetail(sid).catch(fail);
     else { S.seen[sid] = S.detail[sid].seq; store("seen", S.seen); }
-    history.replaceState(null, "", `#${sid}`);
+    history.replaceState(history.state, "", `#${sid}`);
     paint();
   };
   if (document.startViewTransition && S.cur && sid !== S.cur) document.startViewTransition(() => new Promise((r) => { apply(); setTimeout(r, 30); }));
@@ -590,7 +615,7 @@ function Sidebar() {
       })}
       ${!rows.length ? html`<div class="empty">No sessions yet.<br />Press ${K("n")} to start one, or type <code>/orchestrate</code> in any agent session.</div>` : null}
     </div>
-    ${closedCount ? html`<h6 style="margin-bottom:12px"><span class="grow">${closedCount} closed</span><${Hot} k=".">${S.closed ? "hide" : "show"}<//></h6>` : null}
+    ${closedCount ? html`<h6 class="closedtoggle" style="margin-bottom:12px" onClick=${() => set({ closed: !S.closed })}><span class="grow">${closedCount} closed</span><span class="mshow">${S.closed ? "hide" : "show"}</span><${Hot} k=".">${S.closed ? "hide" : "show"}<//></h6>` : null}
   </aside>`;
 }
 
@@ -606,15 +631,17 @@ function Crumbs({ s }) {
 function SessionBar({ s }) {
   return html`<header class="shead slim">
     <${Crumbs} s=${s} />
-    <h1><span class="t">${s.title}</span>${s.status === "input" ? html`<button class="pillbtn" title="Go to what needs you" onClick=${() => needYou(s.id)}><${Pill} s="input" /><${Hot} k="a">answer<//></button>` : html`<${Pill} s=${s.status} />`}<${LimitPill} s=${s} /><${AgentChip} s=${s} /></h1>
+    <h1><span class="t">${s.title}</span>${s.status === "input" ? html`<button class="pillbtn" title="Go to what needs you" onClick=${() => needYou(s.id)}><${Pill} s="input" /><${Hot} k="a">answer<//></button>` : html`<${Pill} s=${s.status} />`}<${LimitPill} s=${s} /><${AgentChip} s=${s} /><button class="mbtn minfo" title="Session chat, info and controls" onClick=${sessionPane}>${G.chat}</button></h1>
   </header>`;
 }
+// on a phone the session's own pane (its info, controls and chat) is a step in from the board, as a row's is
+function sessionPane() { select(null); show("detail"); }
 // what a session started here runs, always in view; a click brings up its model, effort, permission and restart controls, which
 // sit above a long chat that the pane opens at its newest message
 function AgentChip({ s }) {
   if (s.origin !== "gui" || !s.model) return null;
-  const show = () => { select(null); requestAnimationFrame(() => { const b = document.querySelector(".dscroll"); if (b) b.scrollTop = 0; }); };
-  return html`<button class="agentchip ${s.unheard?.length ? "deaf" : newer(s) ? "upd" : ""}" title=${s.unheard?.length ? DEAF(s) : newer(s) ? `${provName(s.provider)} ${s.agent.installed} is installed: restart to update` : "Model, effort, permissions, restart"} onClick=${show}><code>${s.model}</code>${s.effort ? ` · ${s.effort}` : ""}${s.unheard?.length ? " · not taking messages" : newer(s) ? " · update" : ""}</button>`;
+  const info = () => { sessionPane(); requestAnimationFrame(() => { const b = document.querySelector(".dscroll"); if (b) b.scrollTop = 0; }); };
+  return html`<button class="agentchip ${s.unheard?.length ? "deaf" : newer(s) ? "upd" : ""}" title=${s.unheard?.length ? DEAF(s) : newer(s) ? `${provName(s.provider)} ${s.agent.installed} is installed: restart to update` : "Model, effort, permissions, restart"} onClick=${info}><code>${s.model}</code>${s.effort ? ` · ${s.effort}` : ""}${s.unheard?.length ? " · not taking messages" : newer(s) ? " · update" : ""}</button>`;
 }
 // a live Claude Code agent that has not logged taking words written to its stdin minutes ago (it does within a second, even mid
 // tool call): it stopped acting on its input, as Claude Code 2.1.327 did after a skill reload; a restart gives them to it again
@@ -735,7 +762,7 @@ function Question({ a, d, here }) {
   const note = useRef(), ev = evidence(d, a).filter((x) => x.target !== here), pics = ev.filter(isPic), docs = ev.filter((r) => !isPic(r)), r = repliedSince(d, a), many = openAsks(d).length > 1;
   const peek = (x) => (e) => { e?.stopPropagation(); lookEvidence(a, ev, ev.indexOf(x)); };
   return html`<div class="qcard ${a.kind} ${focus ? "focus" : ""}" data-ask=${a.id} onClick=${() => !focus && set({ askFocus: a.id })}>
-    <div class="qh"><${SI} s="input" sm />${ASK_LABEL[a.kind]} <code>${a.id}</code> · ${a.actor !== "agent" ? html`<span class="who">${a.actor}</span>` : null}${target ? html`on <b style="color:var(--dim)">${target.id} ${target.title}</b>` : "for the session"}<span style="margin-left:auto">${ago(a.at)}</span>${!focus ? html`<span>${K("a")} answer</span>` : null}
+    <div class="qh"><${SI} s="input" sm />${ASK_LABEL[a.kind]} <code>${a.id}</code> · ${a.actor !== "agent" ? html`<span class="who">${a.actor}</span>` : null}${target ? html`on <b style="color:var(--dim)">${target.id} ${target.title}</b>` : "for the session"}<span style="margin-left:auto">${ago(a.at)}</span>${!focus ? html`<span class="kh">${K("a")} answer</span>` : null}
       ${a.kind !== "permission" ? html`<button class="qx" title=${a.kind === "action" ? "No longer needed (⌫): the agent is told" : "Dismiss without answering (⌫): the agent is told"} onClick=${(e) => { e.stopPropagation(); dismiss(a); }}>×</button>` : null}</div>
     ${r ? html`<div class="qsince">You commented on ${a.target || "the session"} after this was asked (${ago(r.at)}). If that settled it, dismiss it.</div>` : null}
     <div class="qt md" dangerouslySetInnerHTML=${{ __html: refs(esc(a.text)) }} />
@@ -783,7 +810,7 @@ function RowResults({ results, kids, ri, open }) {
 function ItemRow({ i, depth, d, s }) {
   const eff = d.effective[i.id], p = S.pulses[i.id], fresh = p && Date.now() - p.at < 1600, sel = S.sel[S.cur] === i.id;
   const comments = Object.values(d.comments).filter((c) => c.target === i.id).length, results = resultsFor(d, i.id), kids = childrenOf(s.id, i.id), ri = sel ? resIdx(i.id) : -1;
-  const pick = () => select(i.id);
+  const pick = () => { select(i.id); show("detail"); };
   const open = (n) => { S.sel[S.cur] = i.id; S.res[resKey(i.id)] = n; openSelected(); };
   const unread = d.unread.includes(i.id);
   return html`<div class="irow st-${eff} ${sel ? "sel" : ""} ${unread ? "unseen" : ""} ${fresh && p.kind === "new" ? "enter" : ""}" data-item=${i.id} style=${depth ? { marginLeft: `${depth * 22}px` } : null} onClick=${pick}>
@@ -936,10 +963,11 @@ function Composer({ s, target, label }) {
     <div class="box ${focus ? "focus" : ""}">
       <button class="clip" title="Attach images: or paste them (⌘V), or drop them here" onMouseDown=${(e) => e.preventDefault()} onClick=${() => picker.current.click()}>${G.clip}</button>
       <input ref=${picker} type="file" hidden multiple accept="image/png,image/jpeg,image/gif,image/webp,image/avif" onChange=${(e) => { attachImages(key, e.target.files); e.target.value = ""; }} />
-      <textarea ref=${ref} rows="1" placeholder=${target ? "Comment on this item: ask, redirect, add context… # to reference, ⌘V an image" : "Message the session… # to reference, ⌘V an image"} onFocus=${() => setFocus(true)} onBlur=${() => { setFocus(false); setPick(null); }}
+      <textarea ref=${ref} rows="1" placeholder=${NARROW.matches ? (target ? "Comment on this row…" : "Message the session…") : target ? "Comment on this item: ask, redirect, add context… # to reference, ⌘V an image" : "Message the session… # to reference, ⌘V an image"} onFocus=${() => setFocus(true)} onBlur=${() => { setFocus(false); setPick(null); }}
         onInput=${(e) => { S.drafts[key] = e.target.value; grow(); watch(e.target); }}
         onKeyDown=${keys} onPaste=${paste} />
       <span class="send">${K("⌘", "↵")} send · ${K("Esc")}</span>
+      <button class="sendbtn" title="Send" aria-label="Send" onMouseDown=${(e) => e.preventDefault()} onClick=${submit}>${G.send}</button>
     </div>
   </div>`;
 }
@@ -992,12 +1020,13 @@ function Center() {
   const s = cur(), d = det();
   if (!s) return html`<main class="center"><div class="empty" style="margin:auto">${S.sessions.length ? html`Press ${K("1")} to open a session.` : html`Press ${K("n")} to start a session, or type <code>/orchestrate</code> in any agent session to bring it here.`}</div></main>`;
   if (!d) return html`<main class="center"><div class="empty" style="margin:auto">Loading…</div></main>`;
-  return html`<main class="center"><${SessionBar} s=${s} /><${Board} s=${s} d=${d} /></main>`;
+  return html`<main class="center"><${SessionBar} s=${s} /><${Board} s=${s} d=${d} />
+    <button class="mchat" onClick=${() => { sessionPane(); focusComposer(); }}><span>Message the session…</span>${G.chat}</button></main>`;
 }
 
 // ---------------------------------------------------------------- overlays
 function Modal({ title, onClose, children, footer, wide }) {
-  return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && onClose()}><div class="modal" style=${wide ? "width:min(760px,94vw)" : ""}><header><span class="grow">${title}</span><${Hot} k="Esc">close<//></header>${children}${footer ? html`<footer>${footer}</footer>` : null}</div></div>`;
+  return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && onClose()}><div class="modal" style=${wide ? "width:min(760px,94vw)" : ""}><header><span class="grow">${title}</span><${Hot} k="Esc">close<//><button class="mbtn" aria-label="Close" onClick=${onClose}>×</button></header>${children}${footer ? html`<footer>${footer}</footer>` : null}</div></div>`;
 }
 
 // ←/→ step through every option, also those only the menu shows
@@ -1131,7 +1160,7 @@ function StatusPicker({ item }) {
   if (!it) return null;
   const row = document.querySelector(`.center [data-item="${item}"]`)?.getBoundingClientRect();
   return html`<div class="scrim" style="background:transparent;backdrop-filter:none" onMouseDown=${(e) => e.target === e.currentTarget && set({ overlay: null })}>
-    <div class="picker" style=${{ left: `${(row?.left || 300) + 40}px`, top: `${Math.min(innerHeight - 260, (row?.bottom || 200) + 4)}px` }}>
+    <div class="picker" style=${{ left: `${Math.max(8, Math.min(innerWidth - 190, (row?.left || 300) + 40))}px`, top: `${Math.max(8, Math.min(innerHeight - 260, (row?.bottom || 200) + 4))}px` }}>
       ${ITEM_STATUSES.map((st, n) => html`<button class=${n === i ? "on" : ""} onClick=${() => pick(st)}><${SI} s=${st} /><span class="grow">${STATUS[st]}</span><kbd>${n + 1}</kbd></button>`)}
     </div></div>`;
 }
@@ -1223,7 +1252,7 @@ function Look() {
   const close = (e) => e.target === e.currentTarget && set({ overlay: null }), title = (r) => r.caption || (r.kind === "link" ? linkLabel(r.url) : r.name);
   return html`<div class="lightbox" onMouseDown=${close}>
     <header><div class="grow ttl"><div class="t1">${a ? title(a) : it.title}</div><div class="t2">${own && o.label ? `${a.id} · ${o.label}` : own ? `${o.from.id === "…" ? "your comment" : `${o.from.id} · ${o.from.actor === "user" ? "your" : o.from.actor + "'s"} comment`} on ${o.from.target ? `${o.from.target} · ${d?.items[o.from.target]?.title}` : "the session"}` : it ? `${it.id} · ${it.title}` : `Session · ${s.title}`}${a && a.caption && a.kind !== "link" ? ` · ${a.name}` : ""}</div></div>
-      ${list.length ? html`<span>${i + 1} / ${list.length}</span><${Hot} k=${["←", "→"]}>${own && !o.label ? "image" : "result"}<//>` : null}${own ? null : html`<${Hot} k=${["↑", "↓"]}>row<//>`}${copyable ? html`<button class="copy" onClick=${copy}>Copy</button><${Hot} k="c">copy<//>` : null}${a ? html`<${Hot} k="↵">open<//>` : null}<${Hot} k="Space">close<//></header>
+      ${list.length ? html`<span>${i + 1} / ${list.length}</span><${Hot} k=${["←", "→"]}>${own && !o.label ? "image" : "result"}<//>` : null}${own ? null : html`<${Hot} k=${["↑", "↓"]}>row<//>`}${copyable ? html`<button class="copy" onClick=${copy}>Copy</button><${Hot} k="c">copy<//>` : null}${a ? html`<${Hot} k="↵">open<//>` : null}<${Hot} k="Space">close<//><button class="lbx" title="Close (Space, Esc)" aria-label="Close" onClick=${() => set({ overlay: null })}>×</button></header>
     <div class="stage" onMouseDown=${close} key=${a?.id || a?.hash || a?.src || it?.id}>
       ${!a ? html`<div class="doc"><div style="display:flex;gap:10px;align-items:center;margin-bottom:12px"><${Pill} s=${d.effective[it.id]} /><span style="color:var(--faint)">${it.id} · updated ${ago(it.updated)}</span></div><h2 style="margin:0 0 10px">${it.title}</h2>${it.description ? html`<${Md} text=${it.description} />` : html`<p style="color:var(--faint)">No description and no results on this row.</p>`}</div>`
         : a.kind === "image" ? html`<${ImageView} key=${a.id || a.hash || a.src} a=${a} api=${zoom} />`
@@ -1249,6 +1278,7 @@ function Overlay() {
   if (o.kind === "status") return html`<${StatusPicker} item=${o.item} />`;
   if (o.kind === "look") return html`<${Look} />`;
   if (o.kind === "convos") return html`<${ConvosSheet} />`;
+  if (o.kind === "phone") return html`<${Phone} />`;
   return null;
 }
 
@@ -1308,6 +1338,71 @@ function ConvosSheet() {
   </div><//>`;
 }
 
+// ---------------------------------------------------------------- the home network: this computer only, or also the LAN (a phone)
+// the switch sits in the top bar with the address it listens on; turning it on opens the phone link as a QR code. A phone on the LAN
+// sees only that it is connected that way: who may reach the server is decided at the computer
+const loadNet = () => api.get("/api/network").then((n) => set({ net: n })).catch(() => {});
+const DONE = { rotate: "New link: the old QR code no longer pairs. Devices already paired stay connected", all: "Every device disconnected, and the link is new" };
+async function setLan(body) {
+  try {
+    const n = await api.post("/api/network", body);
+    set({ net: n, ...(body.lan && n.ip ? { overlay: { kind: "phone" } } : {}) });
+    const msg = body.rotate ? DONE.rotate : body.disconnect === "all" ? DONE.all : body.disconnect ? "Disconnected: that device is signed out now" : null;
+    if (msg) toast(msg);
+    if (n.error) toast(n.error, true);
+  } catch (e) { fail(e); }
+}
+const liveDevices = (n) => (n.devices || []).filter((d) => d.live).length;
+function NetSwitch() {
+  const n = S.net;
+  if (!n) return null;
+  if (n.client === "lan") return html`<span class="netchip" title="This device reaches Orchestrate over the home network, encrypted (HTTPS)">${G.lock}<span>LAN</span></span>`;
+  const where = n.ip ? `${n.ip}:${n.port}` : n.error ? "no address" : "…", on = liveDevices(n);
+  return html`<div class="net ${n.lan ? "on" : ""}" title=${n.error || (n.lan ? "Reachable over HTTPS from devices on your home network that you paired" : "Only this computer can open Orchestrate")}>
+    <span class="side0">Localhost</span>
+    <button class="switch" role="switch" aria-checked=${n.lan ? "true" : "false"} aria-label="Reachable from the home network" onClick=${() => setLan({ lan: !n.lan })}><span /></button>
+    <span class="side1">LAN</span>
+    ${n.lan ? html`<button class="ip ${n.error ? "err" : ""}" title="Pair a phone, see and disconnect devices" onClick=${() => set({ overlay: { kind: "phone" } })}>${G.lock}${where}${on ? html`<b>· ${on} ${on === 1 ? "device" : "devices"}</b>` : null}</button>` : null}
+  </div>`;
+}
+// what connects: this computer's tabs, and every paired device with where it was last seen; each can be disconnected, or all
+function Devices({ n }) {
+  const list = n.devices || [], rel = (s) => s === "now" ? "just now" : `${s} ago`;
+  return html`<section class="devices"><h5>Connected devices<span class="grow" />${list.length ? html`<button class="abtn danger" onClick=${() => setLan({ disconnect: "all" })}>Disconnect all</button>` : null}</h5>
+    <div class="dev local"><span class="dot ${n.tabs ? "live" : ""}" /><div><b>This computer</b><small>${n.tabs} open ${n.tabs === 1 ? "tab" : "tabs"} · always allowed</small></div></div>
+    ${list.map((d) => html`<div class="dev" key=${d.id}><span class="dot ${d.live ? "live" : ""}" title=${d.live ? "Connected now" : "Not connected now"} />
+      <div><b>${d.name}</b><small>${d.ip} · ${d.live ? "connected now" : d.seen ? `last seen ${rel(span(n.now - d.seen))}` : "not seen since this server started"} · paired ${rel(ago(d.paired))}</small></div>
+      <button class="abtn" title="Signs this device out at once; it can come back only with the current link" onClick=${() => setLan({ disconnect: d.id })}>Disconnect</button></div>`)}
+    ${!list.length ? html`<p class="none">No device paired yet.</p>` : null}
+  </section>`;
+}
+function Phone() {
+  const n = S.net, [qr, setQr] = useState(null), close = () => set({ overlay: null });
+  useEffect(() => { setQr(null); if (n?.url) import("/vendor/qrcode.js").then(({ default: make }) => { const q = make(0, "M"); q.addData(n.url); q.make(); setQr(q); }).catch(fail); }, [n?.url]);
+  useEffect(() => { const t = setInterval(loadNet, 3000); return () => clearInterval(t); }, []);
+  useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
+  const m = qr?.getModuleCount() || 0, dark = qr ? [...Array(m * m).keys()].filter((k) => qr.isDark(Math.floor(k / m), k % m)).map((k) => `M${k % m + 4} ${Math.floor(k / m) + 4}h1v1h-1z`).join("") : "";
+  return html`<${Modal} title="Phones and tablets" wide onClose=${close} footer=${html`<span class="grow">HTTPS with a certificate this computer made itself: the connection is encrypted, and the fingerprint proves it is this computer. Anyone with the link can pair, so switch back to Localhost when you don't need it.</span>`}>
+    <div class="mbody phone">
+      <div class="netrow"><${NetSwitch} /></div>
+      ${!n?.lan ? html`<p>Switch to <b>LAN</b> to open Orchestrate from a phone or tablet on the same Wi-Fi.</p>`
+        : !n.url ? html`<p class="err">${n.error || "Looking for this computer's home-network address…"}</p>`
+        : html`<div class="qrwrap">
+            <div class="qr">${qr ? html`<svg viewBox=${`0 0 ${m + 8} ${m + 8}`} shape-rendering="crispEdges" role="img" aria-label="QR code with the pairing link"><rect width="100%" height="100%" fill="#fff" /><path d=${dark} fill="#000" /></svg>` : null}</div>
+            <ol>
+              <li>Connect the phone to the same Wi-Fi as this computer.</li>
+              <li>Scan the code with its camera.</li>
+              <li>The browser warns that the certificate is not trusted, because this computer made it. Check that its SHA-256 fingerprint starts with <code class="fp">${n.fingerprint?.slice(0, 23)}</code>, then continue (Chrome: <i>Advanced → Proceed</i>; Safari: <i>Show Details → visit this website</i>).</li>
+              <li>The phone is now paired and listed below. Bookmark the page or add it to the home screen.</li>
+            </ol>
+          </div>
+          <div class="linkrow"><code>${n.url.replace(/t=.*/, "t=…")}</code><button class="abtn" onClick=${() => copyText(n.url)}>Copy link</button><button class="abtn" title="The old QR code no longer pairs a device; devices already paired stay connected" onClick=${() => setLan({ rotate: true })}>New link</button></div>
+          <div class="fprow" title="SHA-256 fingerprint of this computer's certificate">Certificate fingerprint <code>${n.fingerprint}</code></div>`}
+      ${n ? html`<${Devices} n=${n} />` : null}
+    </div>
+  <//>`;
+}
+
 function Footer() {
   const it = selected(), d = det();
   return html`<footer class="foot">
@@ -1322,16 +1417,19 @@ function App() {
   paint = () => force((x) => x + 1);
   const needing = S.sessions.filter((s) => s.status === "input" && !s.closed);
   useEffect(() => { document.title = needing.length ? `(${needing.length}) Orchestrate` : "Orchestrate"; });
+  // on a phone the top bar leads back out of the pane: from a row or the session chat to the board, from the board to the sessions
+  const deep = NARROW.matches && S.pane !== "sessions", s = cur();
   return html`<div class="shell">
     <div class="top">
-      <div class="brand">${G.logo}Orchestrate</div>
-      ${needing.length ? html`<button class="attention" onClick=${() => needYou(needing.find((s) => s.id === S.cur)?.id || needing[0].id)}><${SI} s="input" sm />${needing.length} ${needing.length === 1 ? "session needs" : "sessions need"} you</button>` : null}
+      ${deep ? html`<button class="mback" onClick=${up}>${G.back}<span>${S.pane === "detail" && s ? s.title : "Sessions"}</span></button>` : html`<div class="brand">${G.logo}<span>Orchestrate</span></div>`}
+      ${needing.length ? html`<button class="attention" title="Go to what needs you" onClick=${() => needYou(needing.find((s) => s.id === S.cur)?.id || needing[0].id)}><${SI} s="input" sm /><span class="n">${needing.length}</span><span class="long">${needing.length === 1 ? "session needs" : "sessions need"} you</span></button>` : null}
       <span class="spacer" />
-      <button class="btn" onClick=${() => set({ overlay: { kind: "palette" } })}>Commands ${K("⌘", "K")}</button>
-      <button class="btn" onClick=${() => set({ overlay: { kind: "new" } })}>New session ${K("n")}</button>
-      <button class="btn" onClick=${() => set({ overlay: { kind: "help" } })}>${K("?")}</button>
+      <${NetSwitch} />
+      <button class="btn wide" onClick=${() => set({ overlay: { kind: "palette" } })}>Commands ${K("⌘", "K")}</button>
+      <button class="btn" title="New session (n)" onClick=${() => set({ overlay: { kind: "new" } })}><span class="mbtn">${G.plus}</span><span class="wide">New session ${K("n")}</span></button>
+      <button class="btn wide" onClick=${() => set({ overlay: { kind: "help" } })}>${K("?")}</button>
     </div>
-    <div class="main"><${Sidebar} />${(() => { const s = cur(), d = det(); return html`<${Center} />${s && d ? html`<${Detail} s=${s} d=${d} />` : html`<aside class="detail" />`}`; })()}</div>
+    <div class="main pane-${S.pane}"><${Sidebar} />${(() => { const s = cur(), d = det(); return html`<${Center} />${s && d ? html`<${Detail} s=${s} d=${d} />` : html`<aside class="detail" />`}`; })()}</div>
     <${Footer} />
     <${Overlay} />
     ${S.toast ? html`<div class="toast ${S.toast.err ? "err" : ""}" key=${S.toast.n}>${S.toast.err ? html`<${SI} s="failed" sm />` : html`<${SI} s="done" sm />`}${S.toast.text}</div>` : null}
@@ -1341,7 +1439,9 @@ function App() {
 // ---------------------------------------------------------------- boot
 (async function boot() {
   const theme = store("theme"); if (theme) document.documentElement.dataset.theme = theme;
+  history.replaceState({ pane: S.pane, d: history.state?.d || 0 }, "", location.hash);
   render(html`<${App} />`, document.getElementById("app"));
+  loadNet();
   addEventListener("keydown", onKey);
   try {
     [S.meta] = await Promise.all([api.get("/api/meta"), loadSessions()]);
@@ -1349,7 +1449,7 @@ function App() {
     const r = restored();
     if (r) Object.assign(S, { sel: r.sel || {}, res: r.res || {}, closed: r.closed, drafts: r.drafts || {}, shown: r.shown || {}, restore: r });
     const want = r?.cur || location.hash.slice(1), o = ordered();
-    go(S.sessions.find((s) => s.id === want)?.id || S.sessions.find((s) => s.status === "input" && !s.closed)?.id || [...o].sort((a, b) => b.s.updated.localeCompare(a.s.updated))[0]?.s.id);
+    go(S.sessions.find((s) => s.id === want)?.id || S.sessions.find((s) => s.status === "input" && !s.closed)?.id || [...o].sort((a, b) => b.s.updated.localeCompare(a.s.updated))[0]?.s.id, false);
     connect();
     const rooms = () => api.get("/api/collab").then((c) => set({ collab: c })).catch(() => {});
     rooms();
@@ -1358,5 +1458,5 @@ function App() {
     if (r) setTimeout(() => toast("Orchestrate updated"), 400);
   } catch (e) { fail(e); }
   loadConvos();
-  setInterval(() => { paint(); loadConvos(); }, 30000);
+  setInterval(() => { paint(); loadConvos(); loadNet(); }, 30000);
 })();
