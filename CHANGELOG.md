@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.2
+
+- Writing to the archive no longer reads whole tables. Looking up existing rows by id used `IN (SELECT UNNEST(?))`, which DuckDB runs as a scan of every column, including multi-KB tool inputs and outputs. Each hook and sync commit paid for it twice per batch. It now passes an IN list of parameters, which uses the primary-key index. A 200-row `tool_calls` lookup went from 2.4 s and +4.9 GB to 0.12 s and +0.16 GB. On a 16,000-conversation archive, a local sync went from 134 s and 8.1 GB peak to 5.4 s and 2.0 GB, and the test suite runs three times faster. (#196)
+
 ## 0.12.1
 
 - `convos sync` no longer re-reads whole Claude Code transcripts. It sends changed transcripts through the capture hook's queue, so it skips what a hook already saved and reads only new lines. A full read happens only after a parser change, a session rebinding, or `sync --full`. On a 16,000-conversation archive, a local sync went from 21 minutes and 8.4 GB peak memory to under 10 seconds and 2 GB. A Claude Code session that is still being written no longer makes sync report "Sync incomplete".
