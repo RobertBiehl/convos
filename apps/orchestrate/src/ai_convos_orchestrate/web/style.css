@@ -511,6 +511,7 @@ button.badge { cursor: pointer; }
 :root[data-slide="in"]::view-transition-new(pane) { animation-name: pane-push; box-shadow: -10px 0 28px rgb(0 0 0 / .28); }
 :root[data-slide="out"]::view-transition-old(pane) { animation-name: pane-pop; box-shadow: -10px 0 28px rgb(0 0 0 / .28); z-index: 1; }
 :root[data-slide="out"]::view-transition-new(pane) { animation-name: pane-back; }
+@keyframes sheet { from { transform: translateY(100%); } }
 @keyframes pane-push { from { transform: translateX(100%); } }
 @keyframes pane-pop { to { transform: translateX(100%); } }
 @keyframes pane-under { to { transform: translateX(-28%); opacity: .6; } }
@@ -563,7 +564,7 @@ button.badge { cursor: pointer; }
 .side .closedtoggle { cursor: pointer; }
 
 /* phone-only controls stay out of the desktop layout */
-.mback, .mbtn, .mchat, .sendbtn, .side .mshow { display: none; }
+.mback, .mbtn, .mchat, .mnext, .sendbtn, .side .mshow, .top .mmore { display: none; }
 
 /* a phone (or a narrow window): one pane at a time, a stack you step into and back out of */
 @media (max-width: 860px) {
@@ -575,7 +576,8 @@ button.badge { cursor: pointer; }
   .top .wide, .top .attention .long, .foot > :not(.fright), .foot .cchip, kbd, .hot { display: none; }
   .top .btn { padding: 6px; border: 1px solid var(--line); background: var(--panel2); }
   .mbtn { display: inline-grid; place-items: center; }
-  .mbtn svg { width: 18px; height: 18px; }
+  .mbtn svg, .top .mmore svg { width: 18px; height: 18px; }
+  .top .mmore { display: inline-grid; place-items: center; }
   .top .attention { padding: 5px 10px; }
   .mback { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 6px 6px 6px 0; color: var(--accent); font-size: 15px; font-weight: 550; }
   .mback svg { width: 20px; height: 20px; flex: none; }
@@ -649,6 +651,17 @@ button.badge { cursor: pointer; }
   .opt, .abtn, .srow, .irow, .mchat, button { touch-action: manipulation; }  /* no double-tap zoom delay */
 
   .scrim { padding: 0; place-items: stretch; }
+  /* the Commands sheet rises from the bottom, within thumb reach; tapping above it closes it */
+  .scrim:has(> .palette) { place-items: end stretch; }
+  .modal.palette { height: auto; max-height: 82dvh; border-radius: 16px 16px 0 0; border-top: 1px solid var(--line2); animation: sheet .26s var(--ease); }
+  .palette .list { max-height: none; flex: 1; padding: 4px 8px calc(10px + env(safe-area-inset-bottom)); }
+  .palette .pi { padding: 12px 10px; font-size: 15px; color: var(--text); }
+  .palette .pi.on { background: none; }
+  .palette .pi:active { background: var(--accent-bg); }
+  .palette .pi .grow { white-space: normal; }
+  .mnext { display: flex; align-items: center; gap: 4px; margin: 10px 0 0 auto; padding: 6px 2px 2px 10px; color: var(--accent); font-size: 14px; font-weight: 550; max-width: 100%; }
+  .mnext span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mnext svg { width: 16px; height: 16px; flex: none; transform: scaleX(-1); }
   .modal { width: 100%; max-width: none; height: 100dvh; border-radius: 0; border: 0; display: flex; flex-direction: column; }
   .modal header { padding: max(14px, env(safe-area-inset-top)) 16px 14px; }
   .modal .mbody { flex: 1; max-height: none; padding: 14px 16px 4px; }

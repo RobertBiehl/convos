@@ -18,11 +18,13 @@ const step = (state) => history.pushState({ ...state, d: (history.state?.d || 0)
 function overlayStep(open) { if (open) step({ pane: S.pane, ov: 1 }); else if (history.state?.ov) history.back(); }
 // one view transition at a time: a step that runs inside another (go() moving to the board) joins it
 let moving = null;
-const transition = (fn) => { if (moving || !document.startViewTransition) return fn(); moving = document.startViewTransition(() => new Promise((r) => { fn(); setTimeout(r, 30); })); moving.finished.finally(() => { moving = null; delete document.documentElement.dataset.slide; }); };
+const transition = (fn) => { if (moving || !document.startViewTransition) return fn(); moving = document.startViewTransition(() => new Promise((r) => { fn(); setTimeout(r, 30); })); moving.finished.finally(() => { moving = null; delete document.documentElement.dataset.slide; }); return moving.updateCallbackDone.catch(() => {}); };
 // panes slide like a native stack: a step in pushes the new pane from the right, a step out slides the pane away to the right
 const DEPTH = { sessions: 0, board: 1, detail: 2 };
 const slide = (pane, fn) => { document.documentElement.dataset.slide = DEPTH[pane] > DEPTH[S.pane] ? "in" : "out"; transition(fn); };
-function show(pane) { if (NARROW.matches && pane !== S.pane) slide(pane, () => { step({ pane }); S.pane = pane; paint(); }); }
+// heading: the pane a step still in flight lands on, so a second show() to it in the meantime adds no second history entry
+let heading = null;
+function show(pane) { if (NARROW.matches && pane !== (heading || S.pane)) { heading = pane; slide(pane, () => { heading = null; step({ pane }); S.pane = pane; paint(); }); } }
 // the back arrow: the previous entry when we made one, otherwise (a reload deep in the stack) the parent pane in place
 function up() { if (history.state?.d > 0) return history.back(); const pane = PARENT[S.pane] || "sessions"; slide(pane, () => { S.pane = pane; history.replaceState({ pane, d: 0 }, "", location.hash); paint(); }); }
 // the browser's own back swipe (iOS) already animated the step, so it lands without a second slide
@@ -216,6 +218,7 @@ const G = {
   link: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" stroke-linecap="round"/></svg>`,
   send: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3.5M3.8 7.6 8 3.4l4.2 4.2"/></svg>`,
   back: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 5 8l5 5"/></svg>`,
+  more: html`<svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.2" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="12.8" cy="8" r="1.4"/></svg>`,
   plus: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>`,
   lock: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg>`,
   wifi: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 6.2a8.5 8.5 0 0 1 12 0M4.2 8.6a5.3 5.3 0 0 1 7.6 0M6.4 11a2.2 2.2 0 0 1 3.2 0"/><circle cx="8" cy="13.1" r=".6" fill="currentColor"/></svg>`,
@@ -365,8 +368,7 @@ function go(sid, nav = true) {
     history.replaceState(history.state, "", `#${sid}`);
     paint();
   };
-  if (S.cur && sid !== S.cur || board && NARROW.matches) transition(apply);
-  else apply();
+  return S.cur && sid !== S.cur || board && NARROW.matches ? transition(apply) : apply();
 }
 // selection: a row (the right pane shows the item) or none (the right pane shows the session); each row remembers its result
 function select(id) { S.sel[S.cur] = id; S.askFocus = null; paint(); dwell(); }
@@ -414,7 +416,7 @@ function openSelected() {
   return true;
 }
 function focusComposer() {
-  S.askFocus = null; paint();
+  S.askFocus = null; show("detail"); paint();
   requestAnimationFrame(() => { const t = document.querySelector(".composer textarea"); t?.focus(); });
 }
 function sessionChat() { select(null); focusComposer(); }
@@ -508,24 +510,24 @@ function commands() {
   const s = cur(), it = selected(), d = det();
   return [
     { group: "Navigate", keys: ["1", "…", "9"], label: "Switch to session by number" },
-    { group: "Navigate", keys: ["[", "]"], label: "Previous / next session", run: () => cycle(1) },
-    { group: "Navigate", keys: ["j", "k"], label: "Next / previous item", run: () => move(1) },
-    { group: "Navigate", keys: ["⌘", "↑"], label: "First current row; again for the archive (also g, Home)", run: top },
-    { group: "Navigate", keys: ["⌘", "↓"], label: "Last row (also G, End)", run: () => move(1e9) },
-    { group: "Navigate", keys: ["⌥", "↑↓"], label: "Page up / down (also PgUp, PgDn)", run: () => move(10) },
-    { group: "Navigate", keys: ["⌘", "[ ]"], label: "Previous / next session (also [ ])", run: () => cycle(-1) },
-    { group: "Items", keys: ["⌘", "← →"], label: "First / last result in the row", run: () => moveResult(1e9) },
+    { group: "Navigate", keys: ["[", "]"], label: "Next session", run: () => cycle(1) },
+    { group: "Navigate", keys: ["j", "k"], label: "Next / previous item", phone: false, run: () => move(1) },
+    { group: "Navigate", keys: ["⌘", "↑"], label: "First current row; again for the archive (also g, Home)", phone: false, run: top },
+    { group: "Navigate", keys: ["⌘", "↓"], label: "Last row (also G, End)", phone: false, run: () => move(1e9) },
+    { group: "Navigate", keys: ["⌥", "↑↓"], label: "Page up / down (also PgUp, PgDn)", phone: false, run: () => move(10) },
+    { group: "Navigate", keys: ["⌘", "[ ]"], label: "Previous / next session (also [ ])", phone: false, run: () => cycle(-1) },
+    { group: "Items", keys: ["⌘", "← →"], label: "First / last result in the row", phone: false, run: () => moveResult(1e9) },
     { group: "Navigate", keys: ["Esc"], label: "Leave the row: session info and chat", run: () => select(null), when: it },
     { group: "Navigate", keys: ["p"], label: "Go to parent session", run: () => s?.parent && go(s.parent.split(":")[0]), when: s?.parent },
     { group: "Talk", keys: ["c"], label: it ? `Comment on ${it.id} · ${it.title}` : "Comment on the session", run: focusComposer },
-    { group: "Talk", keys: ["⇧", "C"], label: "Comment on the whole session", run: sessionChat },
+    { group: "Talk", keys: ["⇧", "C"], label: "Comment on the whole session", run: sessionChat, phone: it ? undefined : false },
     { group: "Talk", keys: ["a"], label: "Answer the next question", run: () => focusAsk(), when: d && openAsks(d).length },
     { group: "Items", keys: ["s"], label: "Set item status", run: () => it && set({ overlay: { kind: "status", item: it.id } }), when: it },
-    { group: "Items", keys: ["←", "→"], label: "Select a result (each row remembers its own)", run: () => moveResult(1), when: it },
+    { group: "Items", keys: ["←", "→"], label: "Select a result (each row remembers its own)", phone: false, run: () => moveResult(1), when: it },
     { group: "Items", keys: ["Space"], label: "Quick Look: preview the result or row", run: look, when: d },
     { group: "Items", keys: ["e"], label: it && d?.items[rootOf(d, it.id)].archived ? "Bring the row back to current" : "Archive the finished row", run: () => archive(false), when: it },
     { group: "Items", keys: ["⇧", "E"], label: "Archive every finished row", run: () => archive(true), when: d },
-    { group: "Items", keys: ["↵"], label: "Open the selected result (or o)", run: () => openSelected(), when: d },
+    { group: "Items", keys: ["↵"], label: "Open the selected result (or o)", phone: false, run: () => openSelected(), when: d },
     { group: "Sessions", keys: ["n"], label: "New session", run: newSession },
     { group: "Sessions", keys: ["r"], label: "Resume session", run: () => act({ kind: "resume" }, "Resuming…"), when: s && s.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" },
     { group: "Sessions", keys: ["x"], label: "Stop session", run: () => act({ kind: "stop" }, "Stopping…"), when: s && s.origin === "gui" && s.live },
@@ -534,18 +536,19 @@ function commands() {
     { group: "Sessions", keys: ["."], label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: () => set({ closed: !S.closed }) },
     { group: "View", keys: ["i"], label: "Convos on this computer: is the archive current, sync, relay, disk", run: () => set({ overlay: { kind: "convos" } }) },
     { group: "View", keys: ["⇧", "L"], label: "Toggle light / dark", run: toggleTheme },
-    { group: "View", keys: ["⌘", "K"], label: "Command palette", run: () => set({ overlay: { kind: "palette" } }) },
+    { group: "View", keys: ["⌘", "K"], label: "Command palette", phone: false, run: () => set({ overlay: { kind: "palette" } }) },
     { group: "View", keys: ["?"], label: "Keyboard shortcuts", run: () => set({ overlay: { kind: "help" } }) },
   ];
 }
 function cycle(delta) { const o = ordered(), i = o.findIndex((r) => r.s.id === S.cur); if (o.length) go(o[(i + delta + o.length) % o.length].s.id); }
 // every "needs you" signal lands here: the session, the row the question is on, and the question itself, ready for 1-9
 async function needYou(sid = S.cur, ask = null) {
-  go(sid);
+  await go(sid);  // the move to another session lands first, or it would clear the focus set below
   if (!S.detail[sid]) await loadDetail(sid);
   const a = ask ? S.detail[sid].asks[ask] : openAsks(S.detail[sid]).sort((x, y) => x.at.localeCompare(y.at))[0];
   if (!a) return;
   S.sel[sid] = a.target || null;
+  show("board");
   set({ askFocus: a.id });
   requestAnimationFrame(() => document.querySelector(`.center [data-ask="${a.id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
 }
@@ -763,11 +766,17 @@ function QuestionLine({ a, d }) {
     <${SI} s="input" sm /><code>${a.id}</code>${a.target ? html`<span class="on">on ${a.target}</span>` : null}<span class="ell">${a.text}</span>
     ${r ? html`<span class="since" title="You commented after this was asked; it may be settled">you replied since</span>` : null}<span class="age">${ago(a.at)}</span></button>`;
 }
+function nextAsk(a, d) {
+  const list = openAsks(d), i = list.findIndex((x) => x.id === a.id), o = ordered().map((r) => r.s), k = o.findIndex((x) => x.id === S.cur);
+  if (list.length > 1) return { label: "Next question", run: () => needYou(S.cur, list[(i + 1) % list.length].id) };
+  const s = [...o.slice(k + 1), ...o.slice(0, k)].find((x) => x.status === "input" && !x.closed);
+  return s && { label: `Next: ${s.title}`, run: () => needYou(s.id) };
+}
 // here: the row whose results the pane already shows under the card, so the card leaves them out
 function Question({ a, d, here }) {
   const focus = S.askFocus === a.id, pick = S.askPick[a.id] || [], target = a.target && d.items[a.target];
   const note = useRef(), ev = evidence(d, a).filter((x) => x.target !== here), pics = ev.filter(isPic), docs = ev.filter((r) => !isPic(r)), r = repliedSince(d, a), many = openAsks(d).length > 1;
-  const peek = (x) => (e) => { e?.stopPropagation(); lookEvidence(a, ev, ev.indexOf(x)); };
+  const peek = (x) => (e) => { e?.stopPropagation(); lookEvidence(a, ev, ev.indexOf(x)); }, next = NARROW.matches && nextAsk(a, d);
   return html`<div class="qcard ${a.kind} ${focus ? "focus" : ""}" data-ask=${a.id} onClick=${() => !focus && set({ askFocus: a.id })}>
     <div class="qh"><${SI} s="input" sm />${ASK_LABEL[a.kind]} <code>${a.id}</code> · ${a.actor !== "agent" ? html`<span class="who">${a.actor}</span>` : null}${target ? html`on <b style="color:var(--dim)">${target.id} ${target.title}</b>` : "for the session"}<span style="margin-left:auto">${ago(a.at)}</span>${!focus ? html`<span class="kh">${K("a")} answer</span>` : null}
       ${a.kind !== "permission" ? html`<button class="qx" title=${a.kind === "action" ? "No longer needed (⌫): the agent is told" : "Dismiss without answering (⌫): the agent is told"} onClick=${(e) => { e.stopPropagation(); dismiss(a); }}>×</button>` : null}</div>
@@ -779,6 +788,7 @@ function Question({ a, d, here }) {
     ${a.options.length ? html`<div class="opts">${a.options.map((o, i) => html`<button class="opt ${pick.includes(o) ? "on" : ""}" onClick=${(e) => { e.stopPropagation(); if (!a.multi) return answer(a, [o], note.current?.value || ""); S.askPick[a.id] = pick.includes(o) ? pick.filter((x) => x !== o) : [...pick, o]; paint(); }}>${focus && i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${o}</button>`)}</div>` : null}
     ${focus || !a.options.length ? html`<div class="note"><input ref=${note} placeholder=${a.kind === "action" ? "Optional note: what you saw, why you can't" : a.options.length ? "Optional note" : "Your answer"} onKeyDown=${(e) => { if (e.key === "Enter") { e.preventDefault(); answer(a, pick, e.target.value); } if (e.key === "Escape") { e.target.blur(); set({ askFocus: null }); } }} /><button class="abtn primary" onClick=${(e) => { e.stopPropagation(); answer(a, pick, note.current?.value || ""); }}>Send ${K("↵")}</button></div>` : null}
     ${focus ? html`<div style="margin-top:8px;color:var(--faint);font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px 14px"><${Hot} k=${a.options.length ? ["1", "…", String(Math.min(9, a.options.length))] : "Tab"}>${a.multi ? "toggle" : "choose"}<//><${Hot} k="Tab">note<//><${Hot} k="↵">send<//>${ev.some((x) => !outside(x)) ? html`<${Hot} k="Space">results<//>` : null}${many ? html`<${Hot} k="a">next question<//>` : null}${a.kind !== "permission" ? html`<${Hot} k="⌫">dismiss<//>` : null}<${Hot} k="Esc">later<//></div>` : null}
+    ${next ? html`<button class="mnext" onClick=${(e) => { e.stopPropagation(); next.run(); }}><span>${next.label}</span>${G.back}</button>` : null}
   </div>`;
 }
 
@@ -1127,9 +1137,10 @@ function NewSession({ nest }) {
 
 function Palette() {
   const [q, setQ] = useState(""), [i, setI] = useState(0);
-  const all = [...ordered().map(({ s }, n) => ({ group: "Sessions", label: s.title, keys: n < 9 ? [String(n + 1)] : [], icon: s.status, run: () => go(s.id) })), ...commands().filter((c) => c.run && c.when !== false && c.when !== null && c.when !== 0 && c.when !== "")];
+  const phone = NARROW.matches, sessions = ordered().map(({ s }, n) => ({ group: "Sessions", label: s.title, keys: n < 9 ? [String(n + 1)] : [], icon: s.status, run: () => go(s.id) }));
+  const cmds = commands().filter((c) => c.run && c.when !== false && c.when !== null && c.when !== 0 && c.when !== "" && !(phone && c.phone === false)), all = phone ? [...cmds, ...sessions] : [...sessions, ...cmds];
   const list = all.filter((c) => !q || c.label.toLowerCase().includes(q.toLowerCase()) || c.group.toLowerCase().includes(q.toLowerCase()));
-  const run = (c) => { set({ overlay: null }); setTimeout(() => c.run(), 0); };
+  const run = (c) => { if (history.state?.ov) addEventListener("popstate", () => setTimeout(c.run, 0), { once: true }); else setTimeout(c.run, 0); set({ overlay: null }); };
   useKeys((e) => {
     if (e.key === "Escape") { e.preventDefault(); set({ overlay: null }); return true; }
     if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) { e.preventDefault(); setI(Math.min(list.length - 1, i + 1)); return true; }
@@ -1139,7 +1150,7 @@ function Palette() {
   });
   let last = null;
   return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && set({ overlay: null })}><div class="modal palette">
-    <input autoFocus placeholder="Type a command or session…" value=${q} onInput=${(e) => { setQ(e.target.value); setI(0); }} />
+    <input autoFocus=${!phone} placeholder=${phone ? "Search commands and sessions" : "Type a command or session…"} value=${q} onInput=${(e) => { setQ(e.target.value); setI(0); }} />
     <div class="list">${list.map((c, n) => { const head = c.group !== last ? html`<div class="group">${c.group}</div>` : null; last = c.group; return html`${head}<div class="pi ${n === i ? "on" : ""}" onMouseMove=${() => setI(n)} onClick=${() => run(c)}>${c.icon ? html`<${SI} s=${c.icon} sm />` : null}<span class="grow">${c.label}</span>${c.keys?.map((k) => html`<kbd>${k}</kbd>`)}</div>`; })}${!list.length ? html`<div class="empty">Nothing matches.</div>` : null}</div>
   </div></div>`;
 }
@@ -1433,6 +1444,7 @@ function App() {
       <span class="spacer" />
       <${NetSwitch} />
       <button class="btn wide" onClick=${() => set({ overlay: { kind: "palette" } })}>Commands ${K("⌘", "K")}</button>
+      <button class="btn mmore" title="Commands" onClick=${() => set({ overlay: { kind: "palette" } })}>${G.more}</button>
       <button class="btn" title="New session (n)" onClick=${() => set({ overlay: { kind: "new" } })}><span class="mbtn">${G.plus}</span><span class="wide">New session ${K("n")}</span></button>
       <button class="btn wide" onClick=${() => set({ overlay: { kind: "help" } })}>${K("?")}</button>
     </div>

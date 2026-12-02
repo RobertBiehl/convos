@@ -338,4 +338,6 @@ fingerprint, and the connected devices.
 
 On a narrow screen the IDE shows one pane at a time: sessions, a session's board, then a row or the
 session chat. The back arrow and the browser's back gesture step out, and a preview or dialog closes
-first. Answer buttons are full width, and the composer has a send button.
+first; panes slide in and out like a native app. Answer buttons are full width, the composer has a send
+button, and a question card ends in **Next question ›** (or **Next: SESSION**). The keyboard's commands are
+behind **⋯** in the top bar: the command palette as a bottom sheet, without the keyboard-only entries.
