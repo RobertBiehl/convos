@@ -636,7 +636,8 @@ function WorksWith({ s }) {
 // an agent started before it could be switched into bypassPermissions restarts on its conversation for it, once the user confirms
 const APPLIES = { now: "now", "after turn": "after its current turn", "next turn": "from its next turn", "next start": "when it next starts", restart: "after a restart" };
 function Permissions({ s }) {
-  const modes = S.meta.providers[s.provider].permissions, on = s.permission || modes[0], [asking, setAsking] = useState(null);
+  // a session with no permission stored runs Claude Code in default, which is no longer its first mode
+  const modes = S.meta.providers[s.provider].permissions, on = s.permission || (s.provider === "claude-code" ? "default" : modes[0]), [asking, setAsking] = useState(null);
   const send = async (permission, confirm = false) => {
     const r = await act({ kind: "permission", permission, confirm });
     if (!r) return;

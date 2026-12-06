@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Orchestrate offers the permission modes the installed Claude Code takes, read from its `--help`, so Claude Code sessions can run in `auto` (and `dontAsk`). A new session starts in `auto`, as a terminal session does, when the installed Claude Code offers it; a started one switches into it in place, and a terminal session in auto keeps it when moved into orchestrate, also when auto came from its settings or Shift+Tab. The board shows the mode the agent reports at each turn, so a fallback (auto unavailable for the plan or model) or a refused switch no longer leaves it showing a mode the agent does not run in.
+
 ## 0.12.2
 
 - Writing to the archive no longer reads whole tables. Looking up existing rows by id used `IN (SELECT UNNEST(?))`, which DuckDB runs as a scan of every column, including multi-KB tool inputs and outputs. Each hook and sync commit paid for it twice per batch. It now passes an IN list of parameters, which uses the primary-key index. A 200-row `tool_calls` lookup went from 2.4 s and +4.9 GB to 0.12 s and +0.16 GB. On a 16,000-conversation archive, a local sync went from 134 s and 8.1 GB peak to 5.4 s and 2.0 GB, and the test suite runs three times faster. (#196)
