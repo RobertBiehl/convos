@@ -268,8 +268,8 @@ def test_concurrent_sync_cli_error_has_no_traceback(hooks):
     assert result.exit_code==1 and "Could not start sync" in result.output and "PID " in result.output and "Traceback" not in result.output and "LockBusy" not in result.output
 
 def test_parallel_sync_checkpoints_keep_queue_lease_alive(hooks,tmp_path,monkeypatch):
-    sessions,_=hooks; transcript(sessions/"codex.jsonl"); claude=tmp_path/"claude/projects"; claude.mkdir(parents=True); (claude/"claude.jsonl").write_text("fixture"); monkeypatch.setenv("CLAUDE_CONFIG_DIR",str(claude.parent)); barrier=threading.Barrier(2); parse=lambda *_:(barrier.wait(),cli.ParseResult())[-1]
-    monkeypatch.setattr(cli,"parse_codex",parse); monkeypatch.setattr(cli,"parse_claude_code",parse); monkeypatch.setattr(cli,"drain_hooks",lambda:0); monkeypatch.setattr(cli,"capture_provenance",lambda **_:None); monkeypatch.setattr(cli,"ingest_parts",lambda _:[]); real=cli.operation_lock; completed=[]
+    sessions,_=hooks; transcript(sessions/"codex.jsonl"); muse=tmp_path/"muse/sessions"; muse.mkdir(parents=True); (muse/"muse.jsonl").write_text("fixture"); monkeypatch.setenv("MUSE_HOME",str(muse.parent)); monkeypatch.setenv("CLAUDE_CONFIG_DIR",str(tmp_path/"claude")); barrier=threading.Barrier(2); parse=lambda *_:(barrier.wait(5),cli.ParseResult())[-1]
+    monkeypatch.setattr(cli,"parse_codex",parse); monkeypatch.setattr(cli,"parse_muse",parse); monkeypatch.setattr(cli,"drain_hooks",lambda:0); monkeypatch.setattr(cli,"capture_provenance",lambda **_:None); monkeypatch.setattr(cli,"ingest_parts",lambda _:[]); real=cli.operation_lock; completed=[]
     @contextlib.contextmanager
     def quick(path,purpose,wait=30,identity=None,mandatory=True):
         with real(path,purpose,.03 if purpose=="hooks.queue" else wait,identity,mandatory) as pulse: yield pulse

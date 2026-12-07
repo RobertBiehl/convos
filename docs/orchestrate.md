@@ -15,7 +15,7 @@ item, and **questions** the user answers. People read the board instead of termi
 comment on any row, and the agent decides how to act on it.
 
 ```sh
-uv tool install convos --with convos-orchestrate --prerelease allow   # beta: only pre-releases exist
+uv tool install convos         # orchestrate comes with convos
 convos orchestrate install     # the /orchestrate and $orchestrate skills
 convos orchestrate open        # open the IDE (starts its local server)
 ```
@@ -34,7 +34,8 @@ A list longer than five (Antigravity offers a dozen) shows four as buttons: the 
 default, the ones you last ran with that agent, then the agent's next in its own order. The rest wait
 behind *+N more*, a menu grouped by family (gemini, claude, gpt); `←`/`→` still step through all of them.
 The session pane's model row works the same way.
-Efforts follow the chosen model, and permissions the agent (Claude Code's permission modes, Codex's
+Efforts follow the chosen model, and permissions the agent (the permission modes the installed Claude Code
+lists in its `--help`, led by `auto` when it offers it, so a new session starts in auto as a terminal one does; Codex's
 sandbox, Muse sandboxed or `--yolo`, Antigravity `accept-edits`, `plan`, or `always-proceed`). The
 session pane changes a started session's permission in place: a live Claude Code agent switches at
 once (it is launched with `--allow-dangerously-skip-permissions`, so even into `bypassPermissions`),
@@ -319,8 +320,42 @@ them, and `+N` for the rest. The right pane and Quick Look list them in the same
 | `i` | Convos on this computer; in it `s` / `Shift+S` sync local sessions / everything, `r` check again |
 | `⌘K`, `?` | Command palette, all shortcuts |
 
-The server binds `127.0.0.1` only. API calls need the per-server token (set as a
+The server binds `127.0.0.1`. API calls need the per-server token (set as a
 `SameSite=Strict` cookie by the launch URL), a loopback `Host`, and, for writes, an
 `X-Orchestrate` header. Attachments are served sandboxed. An HTML result renders in Quick Look
 with its scripts (tooltips, sortable tables) in an opaque origin, so it cannot read the token,
 call the API, or load other results.
+
+### On your phone
+
+The **Localhost · LAN** switch in the top bar also opens the IDE to your home network, so a phone
+or tablet on the same Wi-Fi can answer questions and send instructions. Switched on, the server
+adds a second listener on this computer's IPv4 address toward its router, but only if that address
+is a private one. The address is shown next to the switch, with the number of devices connected.
+Clicking it opens **Phones and tablets**: a QR code with the pairing link, the certificate
+fingerprint, and the connected devices.
+
+- **HTTPS.** The LAN listener speaks only HTTPS, with a self-signed certificate this computer makes
+  for its address. It is ECDSA P-256 with SHA-256, `serverAuth`, and valid for 397 days, so iOS accepts
+  it. The certificate is renewed a month before it ends, and replaced when the address changes. A
+  phone warns about it once: check the SHA-256 fingerprint shown in the dialog, then continue. The key
+  is kept in `~/.convos/orchestrate/tls/` (mode 600).
+- **Pairing.** The link only pairs. Each device that opens it gets a key of its own as a
+  `Secure; HttpOnly; SameSite=Strict` cookie, valid for a year, and the server keeps only its hash.
+  **New link** retires the QR code but keeps paired devices.
+- **Devices.** The dialog lists this computer's open tabs and every paired device: its name from the
+  browser, its address, and whether it is connected now or when it was last seen. **Disconnect** signs
+  one device out at once: its open page stops and shows how to pair again. **Disconnect all** does that
+  for every device and also makes a new link.
+- The LAN answers only private peer addresses and only its own address as `Host`. The network setting
+  and the device list can be changed, and the link seen, only from this computer.
+- The setting and the paired devices are kept in `~/.convos/orchestrate/network.json` (mode 600) and
+  survive restarts. The listener follows the address within 15 seconds when it changes; a phone then
+  needs the new link.
+- Anyone who gets the link can pair while LAN is on. Switch back to Localhost when you are done.
+
+On a narrow screen the IDE shows one pane at a time: sessions, a session's board, then a row or the
+session chat. The back arrow and the browser's back gesture step out, and a preview or dialog closes
+first; panes slide in and out like a native app. Answer buttons are full width, the composer has a send
+button, and a question card ends in **Next question ›** (or **Next: SESSION**). The keyboard's commands are
+behind **⋯** in the top bar: the command palette as a bottom sheet, without the keyboard-only entries.
