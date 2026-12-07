@@ -16,7 +16,7 @@ SAFE_INLINE = re.compile(r"^(image/(png|jpeg|gif|webp|avif)|application/pdf|text
 # an agent's HTML page runs its own scripts (tooltips, tables) in an opaque origin: no cookie, no API, no other result
 PAGE = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
 BODY_LIMIT = 96 << 20  # comment images travel base64-encoded in the request
-SERVER = dict(token=None, port=None, boot=secrets.token_hex(4), lan=None, lan_ip=None, lan_on=False, lan_token=None, lan_error=None, devices={}, seen={}, live=collections.Counter(), fingerprint=None)
+SERVER = dict(token=None, port=None, boot=secrets.token_hex(4), lan=None, lan_ip=None, lan_on=False, lan_token=None, lan_token_at=0, lan_error=None, host=None, devices={}, seen={}, live=collections.Counter(), fingerprint=None)
 
 def info_path(): return store.root()/"server.json"
 # the order you gave the session list; sessions you never moved follow it, oldest first
@@ -24,28 +24,33 @@ def order_path(): return store.root()/"order.json"
 def order(): return json.loads(order_path().read_text()) if order_path().exists() else []
 
 # the home network: off unless the user turns it on in the IDE, and then an HTTPS listener on the one address this computer uses
-# toward its router. Its link only pairs: each phone that opens it gets a device key of its own (the file keeps only its hash), so
-# the user sees every device and disconnects one, or all, without touching this computer's tabs.
+# toward its router. Its link only pairs, one device within 15 minutes: that phone gets a device key of its own (the file keeps only
+# its hash), so the user sees every device and disconnects one, or all, without touching this computer's tabs.
 def net_path(): return store.root()/"network.json"
 def net_settings():
-    try: return {"devices": {}, **json.loads(net_path().read_text())}
-    except (OSError, ValueError): return dict(lan=False, token=None, devices={})
+    try: return {"devices": {}, "token_at": 0, **json.loads(net_path().read_text())}
+    except (OSError, ValueError): return dict(lan=False, token=None, token_at=0, devices={})
 
 def net_save(s):
     store.core.atomic_json(net_path(), s)
     os.chmod(net_path(), 0o600)
-    SERVER.update(lan_on=s["lan"], lan_token=s["token"], devices=s["devices"])
+    SERVER.update(lan_on=s["lan"], lan_token=s["token"], lan_token_at=s["token_at"], devices=s["devices"])
 
 def digest(secret): return hashlib.sha256(secret.encode()).hexdigest()
 UA = (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Macintosh", "Mac"), ("Windows", "Windows"), ("Linux", "Linux"))
 BROWSER = (("EdgA", "Edge"), ("Edg/", "Edge"), ("SamsungBrowser", "Samsung Internet"), ("FxiOS", "Firefox"), ("Firefox", "Firefox"), ("CriOS", "Chrome"), ("Chrome", "Chrome"), ("Safari", "Safari"))
 def device_name(ua): return f"{next((n for k, n in UA if k in ua), 'Device')} ({next((n for k, n in BROWSER if k in ua), 'browser')})"
 
-def pair(ua, ip):
-    """A device opened the pairing link: it gets its own key, returned as its cookie value."""
-    did, secret, s = secrets.token_hex(6), secrets.token_urlsafe(24), net_settings()
-    net_save({**s, "devices": {**s["devices"], did: dict(hash=digest(secret), name=device_name(ua), ip=ip, paired=store.now())}})
-    return f"{did}.{secret}"
+NET_FILE, LINK_TTL = threading.Lock(), 900
+def fresh(s): return {**s, "token": secrets.token_urlsafe(24), "token_at": time.time()}
+def pair(token, ua, ip):
+    """A device opened a pairing link. The current link, under 15 minutes old, pairs it: it gets its own key, returned as its cookie
+    value, and the link is used up (the dialog shows the next). A used, replaced or stale link pairs nobody: None."""
+    with NET_FILE:
+        if not (SERVER["lan_token"] and time.time() - SERVER["lan_token_at"] < LINK_TTL and hmac.compare_digest(token, SERVER["lan_token"])): return None
+        did, secret, s = secrets.token_hex(6), secrets.token_urlsafe(24), net_settings()
+        net_save(fresh({**s, "devices": {**s["devices"], did: dict(hash=digest(secret), name=device_name(ua), ip=ip, paired=store.now())}}))
+        return f"{did}.{secret}"
 
 def tls_context(ip):
     """HTTPS for the LAN: a self-signed certificate for this address (ECDSA P-256, SHA-256, serverAuth, 397 days, as iOS demands),
@@ -106,14 +111,17 @@ def lan_switch():
 def network(local):
     """The network setting as the IDE shows it. Only this computer's own tabs get the pairing link and the devices, never the LAN."""
     on, ip, port, now = SERVER["lan_on"], SERVER["lan_ip"], SERVER["port"], time.time()
+    if local and on and now - SERVER["lan_token_at"] > LINK_TTL - 60:  # the link shown has a minute left at least
+        with NET_FILE: net_save(fresh(net_settings()))
     devices = [dict(id=did, name=d["name"], ip=SERVER["seen"].get(did, (0, d["ip"]))[1], paired=d["paired"], seen=SERVER["seen"].get(did, (None,))[0], live=SERVER["live"][did]) for did, d in SERVER["devices"].items()]
-    return dict(lan=on, ip=ip, port=port, client="local" if local else "lan", error=SERVER["lan_error"], secure=True) | (dict(url=ip and f"https://{ip}:{port}/?t={SERVER['lan_token']}", fingerprint=ip and SERVER["fingerprint"], devices=sorted(devices, key=lambda d: d["paired"]), tabs=SERVER["live"]["local"], now=now) if local else {})
+    return dict(lan=on, ip=ip, port=port, client="local" if local else "lan", host=SERVER["host"], error=SERVER["lan_error"], secure=True) | (dict(url=ip and f"https://{ip}:{port}/?t={SERVER['lan_token']}", fingerprint=ip and SERVER["fingerprint"], devices=sorted(devices, key=lambda d: d["paired"]), tabs=SERVER["live"]["local"], now=now) if local else {})
 
 def set_network(body):
-    """Turn the LAN on or off, make a new pairing link, or disconnect one device or all (which also makes a new link)."""
-    s, off = net_settings(), body.get("disconnect")
-    devices = {} if off == "all" else {k: v for k, v in s["devices"].items() if k != off}
-    net_save(dict(lan=bool(body.get("lan", s["lan"])), token=secrets.token_urlsafe(24) if body.get("rotate") or off == "all" or not s["token"] else s["token"], devices=devices))
+    """Turn the LAN on or off, make a new pairing link, or disconnect one device or all (which also makes a new link, as turning it on does)."""
+    with NET_FILE:
+        s, off = net_settings(), body.get("disconnect")
+        new = {**s, "lan": bool(body.get("lan", s["lan"])), "devices": {} if off == "all" else {k: v for k, v in s["devices"].items() if k != off}}
+        net_save(fresh(new) if body.get("rotate") or off == "all" or not s["token"] or new["lan"] > s["lan"] else new)
     lan_listen()
 
 # credentials: a card's values go straight into this computer's login keychain, as the generic password a tool reads with
@@ -321,9 +329,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         query = dict(urllib.parse.parse_qsl(url.query))
         if self.headers.get("Host") not in self.hosts(): return self.send(421, {"error": "wrong host"})
         if url.path == "/" and "t" in query:
-            if not self.token() or not hmac.compare_digest(query["t"], self.token()): return self.send(403, {"error": "bad token"})
-            # on the LAN the link pairs this device (one already paired keeps its key); on this computer it is the session token
-            value = (self.cookie() if self.device() else pair(self.headers.get("User-Agent", ""), self.client_address[0])) if self.lan else self.token()
+            # on the LAN a link pairs this device (one already paired keeps its key, whatever link it opens); here it is the session token
+            if not self.lan: value = self.token() if self.token() and hmac.compare_digest(query["t"], self.token()) else None
+            else: value = self.cookie() if self.device() else pair(query["t"], self.headers.get("User-Agent", ""), self.client_address[0])
+            if not value: return self.send(403, b"This pairing link was used already, or is older than 15 minutes. On the computer, open Phones and tablets and scan the code it shows now.\n", "text/plain; charset=utf-8") if self.lan else self.send(403, {"error": "bad token"})
             return self.send(303, b"", "text/plain", [("Location", "/"), ("Set-Cookie", f"orchestrate={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000{'; Secure' if self.lan else ''}")])
         if url.path in STATIC:
             path = WEB/STATIC[url.path]
@@ -522,7 +531,7 @@ def serve(port=7311, open_browser=True):
     httpd.daemon_threads = True
     store.core.atomic_json(info_path(), dict(pid=os.getpid(), port=SERVER["port"], token=SERVER["token"]))
     os.chmod(info_path(), 0o600)
-    SERVER.update(lan_on=(net := net_settings())["lan"], lan_token=net["token"], devices=net["devices"])
+    SERVER.update(lan_on=(net := net_settings())["lan"], lan_token=net["token"], lan_token_at=net["token_at"], devices=net["devices"], host=subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True).stdout.strip() or socket.gethostname())
     lan_listen()
     if SERVER["lan_ip"]: print(f"Orchestrate also on the home network at https://{SERVER['lan_ip']}:{SERVER['port']}/ (pair a phone from the IDE)", flush=True)
     # `kill -USR1 PID` prints every thread's stack to the server log: what a stalled server waits on

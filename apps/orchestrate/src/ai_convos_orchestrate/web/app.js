@@ -464,9 +464,14 @@ function moveResult(delta) {
 }
 // links open in the browser; an app or command an agent attached starts on this Mac, through the server
 const outside = (r) => r.kind === "link" || r.kind === "app";
-const launchApp = async (a) => { if (await act({ kind: "launch", attachment: a.id })) toast(a.run ? `Running in a new Terminal window: ${a.run}` : `Opening ${a.name}`); };
+// from a phone or tablet an app or command still starts on the computer: the board says on which, and asks first
+const remote = () => S.net?.client === "lan", onHost = () => remote() ? ` on ${S.net.host || "the computer"}` : "";
+const launchApp = async (a, sure = !remote()) => {
+  if (!sure) return set({ overlay: { kind: "launch", a } });
+  if (await act({ kind: "launch", attachment: a.id })) toast(a.run ? `Running in a new Terminal window${onHost()}: ${a.run}` : `Opening ${a.name}${onHost()}`);
+};
 const openOutside = (r) => r.kind === "app" ? launchApp(r) : window.open(r.url, "_blank", "noopener,noreferrer");
-const appTitle = (a) => a.run ? `Runs in a new Terminal window, in ${home(a.cwd)}:\n${a.run}` : `Opens ${home(a.path)}`;
+const appTitle = (a) => a.run ? `Runs in a new Terminal window${onHost()}, in ${home(a.cwd)}:\n${a.run}` : `Opens ${home(a.path)}${onHost()}`;
 function look() { if (rowResults().length || selected()) set({ overlay: { kind: "look" } }); }
 function openSelected() {
   const list = rowResults(), a = list[Math.min(list.length - 1, resIdx(selected()?.id))];
@@ -972,7 +977,7 @@ const drawn = new Map();
 function rowOf(d, sid, unseen, { i, depth }) {
   const p = S.pulses[i.id], sel = S.sel[S.cur] === i.id, e = etaOf(i), key = `${sid}:${i.id}`;
   const v = { i, depth, eff: d.effective[i.id], p: p && Date.now() - p.at < 1600 ? p : null, sel, ri: sel ? resIdx(i.id) : -1, comments: lookup(d).comments.get(i.id)?.length || 0, results: resultsFor(d, i.id), kids: childrenOf(sid, i.id), unread: unseen.has(i.id) };
-  const shows = JSON.stringify([i.updated, i.archived, i.archived_by, ago(i.updated), e && [e.text, e.title], v.p && [v.p.kind, v.p.n], v.results.map((a) => a.id), v.kids.map((k) => [k.id, k.title, k.status]), depth, v.eff, sel, v.ri, v.comments, v.unread]);
+  const shows = JSON.stringify([i.updated, i.archived, i.archived_by, ago(i.updated), e && [e.text, e.title], v.p && [v.p.kind, v.p.n], v.results.map((a) => a.id), v.kids.map((k) => [k.id, k.title, k.status]), depth, v.eff, sel, v.ri, v.comments, v.unread, onHost()]);
   if (drawn.get(key)?.[0] !== shows) drawn.set(key, [shows, html`<${ItemRow} key=${i.id} ...${v} />`]);
   return drawn.get(key)[1];
 }
@@ -1028,7 +1033,7 @@ function Board({ s, d }) {
 function Result({ a, target, i, on }) {
   const [text, setText] = useState(null);
   useEffect(() => { if (a.kind === "markdown" || a.kind === "text") fetch(blobUrl(a)).then((r) => r.text()).then(setText).catch(() => setText("(unavailable)")); }, [a.hash]);
-  if (a.kind === "app") return html`<button class="res app ${on ? "focus" : ""}" title=${appTitle(a)} onClick=${() => launchApp(a)}><div class="thumb">${G.play}</div><div class="cap">${a.caption || a.name}</div></button>`;
+  if (a.kind === "app") return html`<button class="res app ${on ? "focus" : ""}" title=${appTitle(a)} onClick=${() => launchApp(a)}><div class="thumb">${G.play}${remote() ? html`<small>${onHost().trim()}</small>` : null}</div><div class="cap">${a.caption || a.name}</div></button>`;
   if (a.kind === "link") return html`<a class="res ${on ? "focus" : ""}" href=${a.url} target="_blank" rel="noopener noreferrer"><div class="thumb">${G.link}</div><div class="cap" title=${a.url}>${a.caption || a.name}</div></a>`;
   if (a.kind === "markdown" || a.kind === "text") return html`<div class="res wide ${on ? "focus" : ""}"><div class="cap" style="display:flex;gap:6px;cursor:pointer" onClick=${() => openResult(target, i)}>${a.name}${a.caption ? html`<span class="ell" style="color:var(--faint)">· ${a.caption}</span>` : null}${text !== null ? html`<button class="copy" title="Copy its contents" onClick=${(e) => { e.stopPropagation(); copyText(readable(a, text)); }}>Copy</button>` : null}</div><div class="mdbox">${text === null ? "…" : a.kind === "markdown" ? html`<${Md} text=${text} />` : html`<pre style="margin:0;white-space:pre-wrap;font:11.5px var(--mono)">${readable(a, text)}</pre>`}</div></div>`;
   return html`<button class="res ${on ? "focus" : ""}" onClick=${() => openResult(target, i)}><div class="thumb">${thumbOf(a, a.name)}</div><div class="cap" title=${a.name}>${a.caption || a.name}</div></button>`;
@@ -1169,6 +1174,14 @@ function Center() {
 }
 
 // ---------------------------------------------------------------- overlays
+function LaunchSure({ a }) {
+  const close = () => set({ overlay: null }), go = () => { close(); launchApp(a, true); };
+  useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
+  return html`<${Modal} title=${a.caption || a.name} onClose=${close}>
+    <div class="mbody launch"><p>${a.run ? html`This runs in a new Terminal window${onHost()}, not on this device:` : html`This opens${onHost()}, not on this device:`}</p><pre>${a.run ? `${home(a.cwd)}\n$ ${a.run}` : home(a.path)}</pre>
+      <div class="acts"><button class="abtn" onClick=${close}>Cancel</button><button class="abtn primary" onClick=${go}>${a.run ? "Run" : "Open"}${onHost()}</button></div></div>
+  <//>`;
+}
 function Modal({ title, onClose, children, footer, wide }) {
   return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && onClose()}><div class="modal" style=${wide ? "width:min(760px,94vw)" : ""}><header><span class="grow">${title}</span><${Hot} k="Esc">close<//><button class="mbtn" aria-label="Close" onClick=${onClose}>×</button></header>${children}${footer ? html`<footer>${footer}</footer>` : null}</div></div>`;
 }
@@ -1405,7 +1418,7 @@ function Look() {
         : a.kind === "pdf" ? html`<iframe src=${blobUrl(a)} title=${a.name} />`
         : a.kind === "html" ? html`<iframe class="page" src=${blobUrl(a)} title=${a.name} sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" />`
         : a.kind === "link" ? html`<div class="doc" style="height:auto"><div style="color:var(--faint);margin-bottom:6px">${linkLabel(a.url)}</div><h2 style="margin:0 0 10px">${a.caption || a.name}</h2><a href=${a.url} target="_blank" rel="noopener noreferrer" style="word-break:break-all">${a.url}</a><p style="color:var(--faint);margin-top:14px">${K("↵")} opens it in your browser.</p></div>`
-        : a.kind === "app" ? html`<div class="doc" style="height:auto"><h2 style="margin:0 0 10px">${a.caption || a.name}</h2><pre style="white-space:pre-wrap;font:12px var(--mono)">${appTitle(a)}</pre><button class="abtn primary" onClick=${() => launchApp(a)}>${a.run ? "Run" : "Open"}</button><p style="color:var(--faint);margin-top:14px">${K("↵")} ${a.run ? "runs it in a new Terminal window" : "opens it on this Mac"}.</p></div>`
+        : a.kind === "app" ? html`<div class="doc" style="height:auto"><h2 style="margin:0 0 10px">${a.caption || a.name}</h2><pre style="white-space:pre-wrap;font:12px var(--mono)">${appTitle(a)}</pre><button class="abtn primary" onClick=${() => launchApp(a)}>${a.run ? "Run" : "Open"}</button><p style="color:var(--faint);margin-top:14px">${K("↵")} ${a.run ? `runs it in a new Terminal window${onHost()}` : `opens it${onHost() || " on this Mac"}`}.</p></div>`
         : a.kind === "markdown" ? html`<div class="doc">${text === null ? "…" : html`<${Md} text=${text} />`}</div>`
         : a.kind === "text" ? html`<div class="doc"><pre style="white-space:pre-wrap;font:12px var(--mono)">${readable(a, text)}</pre></div>`
         : html`<div class="doc" style="height:auto"><h2 style="margin:0 0 10px">${a.name}</h2><a href=${blobUrl(a)} download=${a.name}>Download</a></div>`}
@@ -1419,6 +1432,7 @@ function Overlay() {
   if (!o) return null;
   if (o.kind === "new") return html`<${NewSession} nest=${o.nest || []} />`;
   if (o.kind === "palette") return html`<${Palette} />`;
+  if (o.kind === "launch") return html`<${LaunchSure} a=${o.a} />`;
   if (o.kind === "help") return html`<${Help} />`;
   if (o.kind === "status") return html`<${StatusPicker} item=${o.item} />`;
   if (o.kind === "look") return html`<${Look} />`;
@@ -1548,7 +1562,7 @@ function Phone() {
   useEffect(() => { const t = setInterval(loadNet, 3000); return () => clearInterval(t); }, []);
   useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
   const m = qr?.getModuleCount() || 0, dark = qr ? [...Array(m * m).keys()].filter((k) => qr.isDark(Math.floor(k / m), k % m)).map((k) => `M${k % m + 4} ${Math.floor(k / m) + 4}h1v1h-1z`).join("") : "";
-  return html`<${Modal} title="Phones and tablets" wide onClose=${close} footer=${html`<span class="grow">HTTPS with a certificate this computer made itself: the connection is encrypted, and the fingerprint proves it is this computer. Anyone with the link can pair, so switch back to Localhost when you don't need it.</span>`}>
+  return html`<${Modal} title="Phones and tablets" wide onClose=${close} footer=${html`<span class="grow">HTTPS with a certificate this computer made itself: the connection is encrypted, and the fingerprint proves it is this computer. A link pairs one device, within 15 minutes; then this code changes. Switch back to Localhost when you don't need the LAN.</span>`}>
     <div class="mbody phone">
       <div class="netrow"><${NetSwitch} /></div>
       ${!n?.lan ? html`<p>Switch to <b>LAN</b> to open Orchestrate from a phone or tablet on the same Wi-Fi.</p>`
@@ -1559,7 +1573,7 @@ function Phone() {
               <li>Connect the phone to the same Wi-Fi as this computer.</li>
               <li>Scan the code with its camera.</li>
               <li>The browser warns that the certificate is not trusted, because this computer made it. Check that its SHA-256 fingerprint starts with <code class="fp">${n.fingerprint?.slice(0, 23)}</code>, then continue (Chrome: <i>Advanced → Proceed</i>; Safari: <i>Show Details → visit this website</i>).</li>
-              <li>The phone is now paired and listed below. Bookmark the page or add it to the home screen.</li>
+              <li>The phone is now paired and listed below, and the code here changes for the next device. Bookmark the page or add it to the home screen.</li>
             </ol>
           </div>
           <div class="linkrow"><code>${n.url.replace(/t=.*/, "t=…")}</code><button class="abtn" onClick=${() => copyText(n.url)}>Copy link</button><button class="abtn" title="The old QR code no longer pairs a device; devices already paired stay connected" onClick=${() => setLan({ rotate: true })}>New link</button></div>

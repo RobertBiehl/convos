@@ -334,6 +334,10 @@ button.badge { cursor: pointer; }
 .res .thumb { height: 76px; display: grid; place-items: center; background: var(--raise); color: var(--faint); overflow: hidden; }
 .res .thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
 .res .thumb svg { width: 26px; height: 26px; }
+.res.app .thumb small { display: block; margin-top: 4px; font-size: 10.5px; color: var(--dim); text-align: center; padding: 0 6px; }
+.mbody.launch pre { white-space: pre-wrap; word-break: break-word; font: 12px var(--mono); background: var(--raise); border-radius: 8px; padding: 10px 12px; margin: 8px 0 14px; }
+.mbody.launch .acts { display: flex; gap: 8px; justify-content: flex-end; }
+@media (max-width: 860px) { .mbody.launch .acts .abtn { flex: 1; } }
 .res .cap { padding: 5px 8px; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
 .res.wide { grid-column: 1 / -1; cursor: default; }
 .res.wide:hover { transform: none; }

@@ -342,8 +342,11 @@ fingerprint, and the connected devices.
   it. The certificate is renewed a month before it ends, and replaced when the address changes. A
   phone warns about it once: check the SHA-256 fingerprint shown in the dialog, then continue. The key
   is kept in `~/.convos/orchestrate/tls/` (mode 600).
-- **Pairing.** The link only pairs. Each device that opens it gets a key of its own as a
-  `Secure; HttpOnly; SameSite=Strict` cookie, valid for a year, and the server keeps only its hash.
+- **Pairing.** The link only pairs, and only one device within 15 minutes. That device gets a key of
+  its own as a `Secure; HttpOnly; SameSite=Strict` cookie, valid for a year, and the server keeps only
+  its hash. The link is then used up and the dialog shows the next; a link shown has a minute left at
+  least, and turning the LAN on makes a new one. A used or stale link answers with a page that says to
+  scan the code again. A paired device that opens any link, even a used one, just opens the IDE.
   **New link** retires the QR code but keeps paired devices.
 - **Devices.** The dialog lists this computer's open tabs and every paired device: its name from the
   browser, its address, and whether it is connected now or when it was last seen. **Disconnect** signs
@@ -354,7 +357,11 @@ fingerprint, and the connected devices.
 - The setting and the paired devices are kept in `~/.convos/orchestrate/network.json` (mode 600) and
   survive restarts. The listener follows the address within 15 seconds when it changes; a phone then
   needs the new link.
-- Anyone who gets the link can pair while LAN is on. Switch back to Localhost when you are done.
+- **Starting things from a phone.** An app or command an agent attached (`attach --open`, `attach --run`)
+  still starts on the computer. On a phone or tablet its tile and preview name the computer, and a tap
+  asks first: the command and its folder, then **Run on COMPUTER** or Cancel. This computer's own tabs
+  start it at once, as before.
+- Switch back to Localhost when you are done.
 
 On a narrow screen the IDE shows one pane at a time: sessions, a session's board, then a row or the
 session chat. The back arrow and the browser's back gesture step out, and a preview or dialog closes
