@@ -248,3 +248,71 @@ def test_plan_move_keeps_auto_of_a_terminal_started_without_the_flag(tmp_path, m
     s = dict(session=dict(id="oabcdef0123b", provider="claude-code", provider_session=sid_uuid, origin="terminal", cwd=str(tmp_path), model=None, effort=None))
     plan = runtime.plan_move(s)
     assert plan["blocked"] is None and (plan["pid"], plan["permission"], plan["model"]) == (4242, "auto", "claude-opus-5-5")
+
+
+def test_lan_pairs_each_device_over_https_and_disconnects_it(monkeypatch):
+    """The home-network listener: off by default, HTTPS with this computer's own certificate, a link that pairs each device with a
+    key of its own, its own Host only, no network changes from it, devices disconnected one by one or all, gone when switched off."""
+    import hashlib, http.client, os, socket, ssl
+    import pytest
+    from ai_convos_orchestrate import server
+    store.core.secure_dir(store.root())
+    with socket.socket() as probe: probe.bind(("127.0.0.1", 0)); port = probe.getsockname()[1]
+    for k, v in dict(token="main-token", port=port, lan=None, lan_ip=None, lan_on=False, lan_token=None, lan_error=None, devices={}, seen={}, live=__import__("collections").Counter(), fingerprint=None).items(): monkeypatch.setitem(server.SERVER, k, v)
+    monkeypatch.setattr(server, "lan_address", lambda: "127.0.0.1")  # stands in for the Wi-Fi address; loopback is private too
+    assert server.network(True)["lan"] is False and not server.SERVER["lan"]
+    tls = ssl.create_default_context()
+    tls.check_hostname, tls.verify_mode = False, ssl.CERT_NONE  # a phone's "continue anyway"
+    def get(path, cookie=None, host=f"127.0.0.1:{port}", method="GET", body=None):
+        c = http.client.HTTPSConnection("127.0.0.1", port, timeout=5, context=tls)
+        c.request(method, path, body, {"Host": host, **({"Cookie": f"orchestrate={cookie}"} if cookie else {}), **({"X-Orchestrate": "1"} if body else {})})
+        r = c.getresponse(); r.read()
+        cert = c.sock.getpeercert(binary_form=True)
+        c.close()
+        return r.status, r.getheader("Set-Cookie") or "", cert
+    def pair(link):
+        status, cookie, _ = get(f"/?t={link}")
+        assert status == 303 and "Secure" in cookie and "HttpOnly" in cookie
+        return cookie.split(";")[0].split("=", 1)[1]
+    try:
+        server.set_network({"lan": True})
+        link = server.SERVER["lan_token"]
+        assert oct(os.stat(server.net_path()).st_mode & 0o777) == "0o600" and oct(os.stat(store.root()/"tls"/"key.pem").st_mode & 0o777) == "0o600"
+        net = server.network(True)
+        assert net["url"] == f"https://127.0.0.1:{port}/?t={link}" and "url" not in server.network(False) and "devices" not in server.network(False)
+        status, _, cert = get("/")
+        assert status == 200 and hashlib.sha256(cert).hexdigest() == net["fingerprint"].replace(":", "").lower()
+        with pytest.raises((http.client.HTTPException, ConnectionError, OSError)):  # plain HTTP gets no answer
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5); c.request("GET", "/"); c.getresponse()
+        assert get("/?t=main-token")[0] == 403
+        phone, tablet = pair(link), pair(link)
+        assert len(server.SERVER["devices"]) == 2 and phone.split(".")[1] not in server.net_path().read_text()  # only hashes on disk
+        assert get("/api/sessions", phone)[0] == 200 and get("/api/sessions", tablet)[0] == 200
+        assert get("/api/sessions", link)[0] == 401 and get("/api/sessions", "main-token")[0] == 401 and get("/api/sessions")[0] == 401
+        assert get("/api/sessions", phone, host=f"evil.example:{port}")[0] == 421  # DNS rebinding: only the address itself
+        assert get("/api/network", phone, method="POST", body=b'{"lan": false}')[0] == 403 and server.SERVER["lan_on"]
+        assert [d["name"] for d in server.network(True)["devices"]] == ["Device (browser)"] * 2
+        server.set_network({"disconnect": phone.split(".")[0]})
+        assert get("/api/sessions", phone)[0] == 401 and get("/api/sessions", tablet)[0] == 200
+        server.set_network({"rotate": True})
+        assert get(f"/?t={link}")[0] == 403 and get("/api/sessions", tablet)[0] == 200  # a new link keeps paired devices
+        server.set_network({"disconnect": "all"})
+        assert get("/api/sessions", tablet)[0] == 401 and not server.SERVER["devices"] and server.SERVER["lan_token"] != link
+        server.set_network({"lan": False})
+        assert server.SERVER["lan"] is None and server.net_settings()["lan"] is False
+        with pytest.raises(ConnectionRefusedError): get("/")
+    finally: server.SERVER["lan_on"] = False; server.lan_listen()
+
+
+def test_device_names_from_user_agents():
+    from ai_convos_orchestrate import server
+    assert server.device_name("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1") == "iPhone (Safari)"
+    assert server.device_name("Mozilla/5.0 (Linux; Android 15; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36") == "Android (Chrome)"
+    assert server.device_name("Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0 Mobile Safari/537.36") == "Android (Samsung Internet)"
+
+
+def test_lan_address_is_private_or_none():
+    from ai_convos_orchestrate import server
+    import ipaddress
+    ip = server.lan_address()
+    assert ip is None or (ipaddress.ip_address(ip).is_private and not ipaddress.ip_address(ip).is_loopback)
