@@ -390,6 +390,14 @@ at the moment of use with `security find-generic-password -a "$USER" -s NAME -w`
   answer text.
 - The card works from a paired phone like any other, over the LAN's HTTPS; the list then records the
   device as the one that set it.
-- **Credentials** in the command palette lists what orchestrate saved, with who set it and when and
+- **Logins that need a browser** (Claude Code, Codex, GitHub) are finished from any device, under
+  **Logins** on the same page. It shows each CLI's status (`claude auth status`, `codex login status`,
+  `gh auth status`) and starts its login on this computer, with no browser to open: `codex login
+  --device-auth` and `gh auth login --web --clipboard=false` show a link and a one-time code to enter
+  there; `claude auth login` shows a link, and the code its page gives back goes in a field that passes
+  it to the CLI. Cancel stops the CLI, and a code expires after 15 minutes. The token stays wherever
+  that CLI keeps it; orchestrate stores and logs none of it. An agent that meets a CLI that is not
+  logged in asks with `need`.
+- **Credentials and logins** in the command palette lists what orchestrate saved, with who set it and when and
   whether it is still in the keychain, adds one by hand, and deletes one. Only names and these notes
   are kept, in `~/.convos/orchestrate/credentials.json`; orchestrate deletes nothing it did not save.

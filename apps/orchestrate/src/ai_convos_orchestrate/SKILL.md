@@ -67,6 +67,10 @@ runs under `secret-run --env STRIPE_KEY=stripe-test-key -- ./deploy.sh`, which a
 its output into `[secret NAME]`. `find-generic-password` without `-w` only checks that one is set; ask
 for the missing ones only.
 
+When a CLI says it is not logged in on this computer (`gh`, `codex`, `claude`), never start its login
+yourself; ask: `need "Log in to GitHub on this computer: Credentials and logins" --on i4`. The user
+finishes it from any device there, and the token stays where that CLI keeps it.
+
 Give a row an ETA when you start work that takes a while: `--eta 45m`, `2h`, `18:30`, or an ISO
 time (`--eta none` clears it). The user sees it on the row, and it turns overdue once it passes;
 move it when your estimate changes rather than letting it lapse. A lapsed ETA also sends you an

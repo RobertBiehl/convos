@@ -607,7 +607,7 @@ function commands() {
     { group: "Sessions", keys: ["⇧", "R"], label: "Restart session on its conversation (applies an agent update)", run: restartSession, when: s && s.agent },
     { group: "Sessions", keys: ["⇧", "X"], label: s?.closed ? "Reopen session" : "Close session (keeps its board)", run: () => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed"), when: s },
     { group: "Sessions", keys: ["."], label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: () => set({ closed: !S.closed }) },
-    { group: "View", keys: [], label: "Credentials: what agents' tools may use on this computer", run: () => set({ overlay: { kind: "credentials" } }) },
+    { group: "View", keys: [], label: "Credentials and logins: what agents' tools may use on this computer", run: () => set({ overlay: { kind: "credentials" } }) },
     { group: "View", keys: ["i"], label: "Convos on this computer: is the archive current, sync, relay, disk", run: () => set({ overlay: { kind: "convos" } }) },
     { group: "View", keys: ["⇧", "L"], label: "Toggle light / dark", run: toggleTheme },
     { group: "View", keys: ["⌘", "K"], label: "Command palette", phone: false, run: () => set({ overlay: { kind: "palette" } }) },
@@ -1543,7 +1543,7 @@ function Credentials() {
   useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
   const run = (body, msg) => api.post("/api/credentials", body).then(() => { toast(msg); load(); }, fail);
   const add = (e) => { e.preventDefault(); const f = form.current.elements, name = f.name.value.trim(); run({ set: { [name]: f.value.value } }, `Saved ${name} in the keychain`).then(() => form.current.reset()); };
-  return html`<${Modal} title="Credentials" wide onClose=${close} footer=${html`<span class="grow">Values live only in the login keychain. Agents and the board see names; a tool reads a value at the moment of use.</span>`}>
+  return html`<${Modal} title="Credentials and logins" wide onClose=${close} footer=${html`<span class="grow">Values live only in the login keychain. Agents and the board see names; a tool reads a value at the moment of use.</span>`}>
     <div class="mbody">
       <p class="cnote">Tools read each one with <code>security find-generic-password -a ${c?.account || "$USER"} -s NAME -w</code>. Agents ask for missing ones with a credential card.</p>
       <section class="devices"><h5>Saved by orchestrate</h5>
@@ -1553,8 +1553,39 @@ function Credentials() {
         ${c && !c.items.length ? html`<p class="none">None yet.</p>` : null}
       </section>
       <form class="secret add" ref=${form} onSubmit=${add}><label><span>Name</span><input name="name" placeholder="letterxpress-api-key" autocapitalize="off" spellcheck="false" /></label><label><span>Value</span><input name="value" type="password" autocomplete="current-password" /></label><button class="abtn primary">Save in keychain</button></form>
+      <${Logins} />
     </div>
   <//>`;
+}
+// logins that need a browser: the CLI runs on the computer and this relays its link and code, so any device can finish one
+function Logins() {
+  const [l, setL] = useState(null), was = useRef(new Set());
+  const load = (status) => api.get(`/api/logins${status ? "?status=1" : ""}`).then((n) => setL((o) => status || !o ? n : { ...n, items: n.items.map((x, k) => ({ ...x, status: o.items[k].status })) })).catch(fail);
+  const run = (body) => api.post("/api/logins", body).then(() => load(false), fail);
+  useEffect(() => { load(true); }, []);
+  const waiting = new Set((l?.items || []).filter((x) => x.flow?.state === "waiting").map((x) => x.id)), key = [...waiting].join();
+  useEffect(() => { if (!waiting.size) return; const t = setInterval(() => load(false), 1500); return () => clearInterval(t); }, [key]);
+  useEffect(() => {
+    const ended = (l?.items || []).filter((x) => was.current.has(x.id) && !waiting.has(x.id));
+    ended.forEach((x) => x.flow?.state === "done" ? toast(`${x.name}: logged in`) : x.flow?.state === "failed" ? toast(`${x.name}: the login did not finish`, true) : null);
+    if (ended.length) load(true);
+    was.current = waiting;
+  }, [key]);
+  const link = (u) => { const x = new URL(u); return x.host + (x.pathname.length > 22 ? x.pathname.slice(0, 22) + "…" : x.pathname); };
+  const paste = (e, id) => { e.preventDefault(); const v = e.currentTarget.elements.code.value.trim(); if (v) run({ code: id, value: v }).then(() => toast("Sent; waiting for the CLI")); };
+  return html`<section class="devices logins"><h5>Logins on ${l?.host || "this computer"}</h5>
+    ${(l?.items || []).map(({ id, name, status, flow }) => html`<div key=${id}>
+      <div class="dev"><span class="dot ${status?.ok ? "live" : ""}" /><div><b>${name}</b><small>${status ? status.text : "Checking…"}</small></div>
+        ${flow?.state === "waiting" ? html`<button class="abtn" onClick=${() => run({ cancel: id })}>Cancel</button>` : html`<button class="abtn" onClick=${() => run({ start: id })}>${status?.ok ? "Log in again" : "Log in"}</button>`}</div>
+      ${flow?.state === "waiting" ? html`<ol class="flow">
+          <li>${flow.url ? html`Open <a href=${flow.url} target="_blank" rel="noopener noreferrer">${link(flow.url)}</a> <button class="abtn" onClick=${() => copyText(flow.url)}>Copy link</button>` : "Starting…"}</li>
+          ${flow.code ? html`<li>Enter <code class="otc">${flow.code}</code> <button class="abtn" onClick=${() => copyText(flow.code)}>Copy</button></li>` : null}
+          ${flow.paste && flow.url ? html`<li><form class="secret" onSubmit=${(e) => paste(e, id)}><label><span>Sign in, then paste the code the page shows</span><input name="code" autocomplete="off" autocapitalize="off" spellcheck="false" /></label><button class="abtn primary">Send</button></form></li>` : null}
+        </ol>`
+      : flow?.state === "failed" ? html`<p class="err">${flow.said.join(" ") || "The login ended without finishing."}</p>`
+      : flow?.state === "expired" ? html`<p class="none">The code expired after 15 minutes. Log in again for a new one.</p>` : null}
+    </div>`)}
+  </section>`;
 }
 function Phone() {
   const n = S.net, [qr, setQr] = useState(null), close = () => set({ overlay: null });

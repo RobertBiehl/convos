@@ -5,7 +5,7 @@ the launch URL), a loopback Host header, and, for writes, a custom header no cro
 The user can turn on a second listener on this computer's home-network IPv4 address (a phone on the
 same Wi-Fi): it has its own token, answers private addresses only, and cannot change the network setting.
 """
-import base64, collections, faulthandler, getpass, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, webbrowser
+import base64, collections, concurrent.futures, faulthandler, getpass, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, webbrowser
 from pathlib import Path
 from . import store, runtime, channels, overview, transcripts
 
@@ -147,6 +147,50 @@ def forget_credential(name):
     if name not in creds(): raise ValueError(f"{name} is not a credential orchestrate saved")
     subprocess.run(["security", "delete-generic-password", "-a", getpass.getuser(), "-s", name, *store.keychain()], capture_output=True)
     store.core.atomic_json(cred_path(), {k: v for k, v in creds().items() if k != name})
+    return True
+
+# logins that need a browser, finished from any device: the CLI runs here, with no browser to open, and the board relays its link and
+# code (and, for Claude, the code its page shows, back to the CLI). The token stays wherever that CLI keeps it on this computer.
+LOGIN = dict(claude=dict(name="Claude Code", start=["claude", "auth", "login"], status=["claude", "auth", "status", "--json"], paste=True),
+             codex=dict(name="Codex", start=["codex", "login", "--device-auth"], status=["codex", "login", "status"]),
+             github=dict(name="GitHub", start=["gh", "auth", "login", "--web", "--clipboard=false", "--hostname", "github.com", "--git-protocol", "https", "--skip-ssh-key"], status=["gh", "auth", "status", "--hostname", "github.com"]))
+FLOWS, ANSI = {}, re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]")  # escapes, and OSC 8 links (their text stays)
+
+def login_status(k):
+    try: r = subprocess.run(LOGIN[k]["status"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except OSError: return dict(ok=False, text=f"{LOGIN[k]['start'][0]} is not installed here")
+    if k == "claude": return dict(ok=(d := json.loads(r.stdout or "{}")).get("loggedIn", False), text=f"Logged in with {d['authMethod']}" if d.get("loggedIn") else "Not logged in")
+    line = next((l.strip(" \u2713-") for l in (r.stdout + r.stderr).splitlines() if "Logged in" in l), None)
+    return dict(ok=not r.returncode and bool(line), text=line if not r.returncode and line else "Not logged in")
+
+def logins(status):
+    """Each login with its live status (when asked: the CLIs take a second each, so in parallel) and the flow under way, if any."""
+    with concurrent.futures.ThreadPoolExecutor(3) as pool: st = dict(zip(LOGIN, pool.map(login_status, LOGIN))) if status else {}
+    return [dict(id=k, name=v["name"], status=st.get(k), flow=f and {x: f[x] for x in ("state", "url", "code", "paste", "started")} | dict(said=f["out"][-1:] if f["state"] == "failed" else [])) for k, v in LOGIN.items() for f in [FLOWS.get(k)]]
+
+def login(body):
+    """Start a login, pass it the code the user pasted, or cancel it. One flow per CLI; a new start replaces a finished one."""
+    k = body.get("start") or body.get("code") or body["cancel"]
+    if k not in LOGIN: raise ValueError(f"No login named {k}")
+    if (f := FLOWS.get(k)) and f["state"] == "waiting":
+        if "cancel" in body: (f.update(state="cancelled"), os.killpg(f["proc"].pid, signal.SIGTERM))
+        if "code" in body:
+            if not LOGIN[k].get("paste") or not 0 < len(v := body["value"].strip()) < 4096 or "\n" in v: raise ValueError("Paste the code the sign-in page shows")
+            (f["proc"].stdin.write(v + "\n"), f["proc"].stdin.flush())
+        return True
+    if "start" not in body: raise ValueError(f"No {LOGIN[k]['name']} login is waiting")
+    proc = subprocess.Popen(LOGIN[k]["start"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True, env={**os.environ, "BROWSER": "/usr/bin/true", "GH_BROWSER": "/usr/bin/true", "NO_COLOR": "1"})
+    f = FLOWS[k] = dict(proc=proc, state="waiting", url=None, code=None, paste=LOGIN[k].get("paste", False), started=store.now(), out=[])
+    def follow():
+        for line in map(lambda l: ANSI.sub("", l).strip(), proc.stdout):
+            f["out"] = [*f["out"][-20:], line.rpartition("> ")[2]]  # a prompt without a newline ("Paste code here if prompted > ") leads the next line
+            f["url"] = f["url"] or ((m := re.search(r"https://\S+", line)) and m[0])
+            f["code"] = f["code"] or ((m := re.search(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b", line)) and m[0])
+        f["state"] = "done" if proc.wait() == 0 else "failed" if f["state"] == "waiting" else f["state"]
+    threading.Thread(target=follow, daemon=True).start()
+    (t := threading.Timer(900, lambda: f["state"] == "waiting" and (f.update(state="expired"), os.killpg(proc.pid, signal.SIGTERM)))).daemon = True  # codes last 15 minutes
+    t.start()
+    if k == "github": (proc.stdin.write("\n"), proc.stdin.flush())  # gh waits for Enter before it polls
     return True
 
 def version():
@@ -368,6 +412,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/convos": return self.send(200, overview.overview(query.get("fresh") == "1"))
         if path == "/api/codex/resets": return self.send(200, runtime.codex_resets())
         if path == "/api/network": return self.send(200, network(not self.lan))
+        if path == "/api/logins": return self.send(200, dict(host=SERVER["host"], items=logins(query.get("status") == "1")))
         if path == "/api/credentials": return self.send(200, dict(account=getpass.getuser(), items=[dict(name=n, present=in_keychain(n), **m) for n, m in sorted(creds().items())]))
         if path == "/api/stream": return self.stream()
         self.send(404, {"error": "not found"})
@@ -424,6 +469,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/credentials":
                 by = SERVER["devices"].get(self.device(), {}).get("name", "a paired device") if self.lan else "this computer"
                 return self.send(200, dict(ok=forget_credential(body["delete"])) if "delete" in body else dict(set=set_credentials(body["set"], by, body.get("session"), body.get("ask"))))
+            if path == "/api/logins": return self.send(200, dict(ok=login(body)))
             if path == "/api/seen":
                 store.mark_seen(body["session"], [i for i in body["items"] if i in store.load(body["session"])["items"]])
                 return self.send(200, dict(ok=True))
