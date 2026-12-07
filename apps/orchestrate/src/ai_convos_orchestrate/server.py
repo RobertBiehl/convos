@@ -120,25 +120,24 @@ def set_network(body):
 # `security find-generic-password -a $USER -s NAME -w`. security takes the command on stdin, so a value is never on a command line,
 # and the item lets /usr/bin/security read it, so a tool on a headless Mac meets no dialog. Only names, who set them and when are kept
 # (credentials.json); no event, answer, log or archive row holds a value.
-def keychain(): return [k] if (k := os.environ.get("CONVOS_ORCHESTRATE_KEYCHAIN")) else []  # a keychain file instead of the login one
 def cred_path(): return store.root()/"credentials.json"
 def creds(): return json.loads(cred_path().read_text()) if cred_path().exists() else {}
-def in_keychain(name): return subprocess.run(["security", "find-generic-password", "-a", getpass.getuser(), "-s", name, *keychain()], capture_output=True).returncode == 0
+def in_keychain(name): return subprocess.run(["security", "find-generic-password", "-a", getpass.getuser(), "-s", name, *store.keychain()], capture_output=True).returncode == 0
 
 def set_credentials(values, by, sid=None, ask=None):
     """Save credentials, from their card (sid, ask: the agent then hears only that they are set) or the Credentials page."""
     if not values or not all(store.CRED_NAME.fullmatch(n) and v for n, v in values.items()): raise ValueError("Each credential needs a value and a name of letters, digits, . _ -")
     if ask and ((a := store.load(sid)["asks"][ask])["kind"] != "secret" or a["answer"] or a["cancelled"] or set(values) != set(a["options"])): raise ValueError(f"{ask} is not an open request for exactly these credentials")
-    user, kc = getpass.getuser(), "".join(f" {k}" for k in keychain())
+    user, kc = getpass.getuser(), "".join(f" {k}" for k in store.keychain())
     refused = [n for n, v in values.items() if subprocess.run(["security", "-i"], input=f"add-generic-password -U -a {user} -s {n} -T /usr/bin/security -X {v.encode().hex()}{kc}\n", capture_output=True, text=True, timeout=30).returncode or not in_keychain(n)]
     if refused: raise ValueError(f"The keychain did not take {', '.join(refused)}; is it unlocked?")
     store.core.atomic_json(cred_path(), {**creds(), **{n: dict(set=store.now(), by=by, session=sid, ask=ask) for n in values}})
-    if ask: (store.emit(sid, "answer", "user", f"Saved in this computer's login keychain (account {user}, service = each name). Tools read them there at the moment of use; never print or log a value.", ask=ask, choices=sorted(values)), background(runtime.deliver, sid))
+    if ask: (store.emit(sid, "answer", "user", f"Saved in this computer's login keychain (account {user}, service = each name). A tool reads one at the moment of use, or takes it in its environment: convos orchestrate secret-run --env VAR=NAME -- COMMAND. Never print or log a value.", ask=ask, choices=sorted(values)), background(runtime.deliver, sid))
     return sorted(values)
 
 def forget_credential(name):
     if name not in creds(): raise ValueError(f"{name} is not a credential orchestrate saved")
-    subprocess.run(["security", "delete-generic-password", "-a", getpass.getuser(), "-s", name, *keychain()], capture_output=True)
+    subprocess.run(["security", "delete-generic-password", "-a", getpass.getuser(), "-s", name, *store.keychain()], capture_output=True)
     store.core.atomic_json(cred_path(), {k: v for k, v in creds().items() if k != name})
     return True
 

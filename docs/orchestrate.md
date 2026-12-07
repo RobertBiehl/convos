@@ -95,6 +95,7 @@ install`) documents the tools; how an agent uses them is left to the agent.
 | `ask Q [-o A -o B] [--multi] [--on ITEM] [--detail MD] [--wait S]` | Ask the user. The card shows the results the question names, the results on its item, and the agent's messages in its thread since the user last wrote there. |
 | `need ACTION [--on ITEM] [--detail MD] [--wait S]` | Ask the user to do something only they can (run a test on their hardware, sign in). The card reads **Your action** and offers Done and Can't with an optional note; the reply reaches the agent like an answer (`Action: ... -> Done`). |
 | `need-secret NAME... [--why W] [--on ITEM] [--wait S]` | Ask the user for credentials. The card reads **Credentials** and has one field per name; its values go to the keychain (see *Credentials*), and the agent hears only `Credentials: ... -> NAMES` with where tools read them. |
+| `secret-run --env VAR=NAME... -- COMMAND` | Run a command with credentials from the keychain in its environment (`--env NAME` alone names the variable `NAME` in capitals, `_` for `-` and `.`). Each exact occurrence of a value in its stdout or stderr reads `[secret NAME]`; stdin, the exit status, and a closed reader (`\| head`) behave as without it. A missing credential is refused with the `need-secret` that asks for it. |
 | `withdraw Q...` | Take back open questions or needs that no longer apply. |
 | `inbox [--wait S]` | Pull undelivered comments, answers, and notices. |
 | `spawn PROMPT --on ITEM [--provider claude-code\|codex\|muse\|antigravity] [--model M] [--permission P]` | Start a child session working for this item. On the same agent, it runs with this session's permission unless `--permission` says otherwise. |
@@ -373,6 +374,11 @@ at the moment of use with `security find-generic-password -a "$USER" -s NAME -w`
 - Values never reach the event log, the archive, the agent, or a command line: the server passes them
   to `security -i` on stdin, hex-encoded. Each item trusts `/usr/bin/security`, so reading it later
   needs no dialog on a Mac nobody sits at.
+- Tools that read the keychain themselves work as they are. One that wants an environment variable runs
+  under `secret-run`, which reads the values (`security -g`, since `-w` prints a value with a newline or
+  non-ASCII as bare hex) and replaces each in the command's output, also when a read splits it. That
+  stops accidental leaks (`curl -v`, a debug print), not code that encodes a value before printing it:
+  an agent runs code as you and can read what your tools read.
 - A credential card takes no typed answer; the board refuses one, so a value cannot slip into the
   answer text.
 - The card works from a paired phone like any other, over the LAN's HTTPS; the list then records the

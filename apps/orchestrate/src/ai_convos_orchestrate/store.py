@@ -19,6 +19,7 @@ EXPLAINED = ("blocked", "failed", "skipped")
 # what the agent waits on the user for: a question or permission to answer, or an action only the user can take (need)
 LEAD, NEEDED = {"question": "Q:", "permission": "Q:", "action": "Action:", "secret": "Credentials:"}, ["Done", "Can't"]
 CRED_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+def keychain(): return [k] if (k := os.environ.get("CONVOS_ORCHESTRATE_KEYCHAIN")) else []  # a keychain file instead of the login one
 # Session status precedence: anything that needs the user wins, then live work, then trouble.
 PRECEDENCE = ("input", "working", "blocked", "failed", "planned")
 STATUS_LABEL = {"input": "waiting for the user", "done": "done", "failed": "failed", "closed": "closed"}

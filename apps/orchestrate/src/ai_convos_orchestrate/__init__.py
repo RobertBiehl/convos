@@ -3,7 +3,7 @@
 Core owns history. This product owns the agent tools (this CLI), delivery hooks, the headless
 runtime, and the local web IDE.
 """
-import functools, inspect, json, mimetypes, os, re, sys
+import functools, getpass, inspect, json, mimetypes, os, re, subprocess, sys, threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import typer
@@ -221,6 +221,50 @@ def need_secret(ctx: typer.Context, names: list[str] = typer.Argument(..., help=
     security find-generic-password -a "$USER" -s NAME -w. You learn only that they are set; never print or log a value."""
     if bad := [n for n in names if not store.CRED_NAME.fullmatch(n)]: raise ValueError(f"Credential names take letters, digits, . _ - (not: {', '.join(bad)})")
     pose(ctx, "secret", f"Enter {', '.join(names)}", names, True, on, why, wait)
+
+@cmd(name="secret-run")
+def secret_run(env: list[str] = typer.Option(..., "--env", help="VAR=NAME puts credential NAME in environment variable VAR; NAME alone uses NAME in capitals, with _ for - and ."),
+               command: list[str] = typer.Argument(..., help="The command, after --")):
+    """Run a command with credentials from the keychain in its environment: secret-run --env STRIPE_KEY=stripe-test-key -- ./deploy.sh.
+    Every exact occurrence of a value in its output becomes \\[secret NAME] before you read it, and your command line carries only names.
+    It guards against accidental leaks (curl -v, a debug print), not against code that transforms a value before printing it."""
+    pairs = [(v, n) if "=" in e else (re.sub(r"[-.]", "_", e).upper(), e) for e in env for v, _, n in [e.partition("=")]]
+    if bad := [e for e, (v, n) in zip(env, pairs) if not (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", v) and store.CRED_NAME.fullmatch(n))]: raise ValueError(f"--env takes VAR=NAME or NAME (not: {', '.join(bad)})")
+    values = {n: keychain_value(n) for n in dict.fromkeys(n for _, n in pairs)}
+    if missing := [n for n, v in values.items() if v is None]: raise ValueError(f"Not in the keychain: {', '.join(missing)}. Ask the user for them with need-secret {' '.join(missing)}")
+    try: proc = subprocess.Popen(command, env={**os.environ, **{v: values[n] for v, n in pairs}}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError: raise ValueError(f"No such command: {command[0]}")
+    copies = [threading.Thread(target=redact, args=(src, dst, values)) for src, dst in [(proc.stdout, sys.stdout.buffer), (proc.stderr, sys.stderr.buffer)]]
+    for t in copies: t.start()
+    for t in copies: t.join()
+    raise typer.Exit(128 - rc if (rc := proc.wait()) < 0 else rc)
+
+def keychain_value(name):
+    """A credential's value, or None. -w prints a value with a newline or non-ASCII as bare hex, indistinguishable from a value that is
+    hex; -g marks it: password: "TEXT", or password: 0xHEX "ESCAPED"."""
+    r = subprocess.run(["security", "find-generic-password", "-a", getpass.getuser(), "-s", name, "-g", *store.keychain()], capture_output=True, text=True)
+    m = re.search(r'^password: (?:0x([0-9A-Fa-f]+) .*|"(.*)"|)$', r.stderr, re.M)
+    return None if r.returncode or not m else bytes.fromhex(m[1]).decode() if m[1] else m[2] or ""
+
+def redact(src, dst, values):
+    """Copy src to dst with each value replaced by [secret NAME]. A read can end inside a value, so the last len(value) - 1 bytes wait
+    for the next one; a match that crosses that edge is complete and goes out replaced."""
+    names = {v.encode(): f"[secret {n}]".encode() for n, v in values.items() if v}
+    pat, keep, raw = re.compile(b"|".join(map(re.escape, sorted(names, key=len, reverse=True))) or b"(?!)"), max(map(len, names), default=1) - 1, b""
+    swap = lambda b: pat.sub(lambda m: names[m.group()], b)
+    try:
+        while chunk := src.read1(65536):
+            raw += chunk
+            edge = max(len(raw) - keep, 0)
+            cut = next((m.end() for m in pat.finditer(raw) if m.start() < edge < m.end()), edge)
+            dst.write(swap(raw[:cut]))
+            dst.flush()
+            raw = raw[cut:]
+        dst.write(swap(raw))
+        dst.flush()
+    except BrokenPipeError:  # the reader left (| head): the command gets SIGPIPE on its next write, as in a plain pipeline, and what
+        src.close()  # is still buffered for dst goes to /dev/null instead of a second error at exit
+        os.dup2(os.open(os.devnull, os.O_WRONLY), dst.fileno())
 
 def pose(ctx, kind, text, options, multi, on, detail, wait):
     sid = ident(ctx)
