@@ -213,10 +213,19 @@ def need(ctx: typer.Context, action: str = typer.Argument(..., help="What the us
     """Ask the user to do something only they can (run a test on their machines, sign in, approve). The item shows 'needs you' until they mark it Done or Can't."""
     pose(ctx, "action", action, store.NEEDED, False, on, detail, wait)
 
+@cmd(name="need-secret")
+def need_secret(ctx: typer.Context, names: list[str] = typer.Argument(..., help="Keychain service names, e.g. letterxpress-api-username letterxpress-api-key"),
+                why: str = typer.Option("", "--why", help="What they are for"), on: str = typer.Option(None, "--on"), wait: float = typer.Option(0, "--wait", help="Block up to SECONDS for the user")):
+    """Ask the user for credentials (API keys, passwords) instead of having them pasted into a chat. Their card writes the values straight
+    into the login keychain of the computer orchestrate runs on (account $USER, service NAME), where tools read them at the moment of use:
+    security find-generic-password -a "$USER" -s NAME -w. You learn only that they are set; never print or log a value."""
+    if bad := [n for n in names if not store.CRED_NAME.fullmatch(n)]: raise ValueError(f"Credential names take letters, digits, . _ - (not: {', '.join(bad)})")
+    pose(ctx, "secret", f"Enter {', '.join(names)}", names, True, on, why, wait)
+
 def pose(ctx, kind, text, options, multi, on, detail, wait):
     sid = ident(ctx)
     s, e = store.emit(sid, "ask", ctx.obj["actor"], text, scope=ctx.obj["scope"], target=on or ctx.obj["scope"], options=options, multi=multi, ask_kind=kind, detail=text_arg(detail))
-    verb, reply = ("asked", "the answer") if kind == "question" else ("put to the user", "their Done or Can't")
+    verb, reply = {"question": ("asked", "the answer"), "secret": ("put to the user", "word that they are set")}.get(kind, ("put to the user", "their Done or Can't"))
     if wait <= 0: return report(ctx, dict(ask=e["ask"]), f"{e['ask']} {verb} on {e['target'] or 'session'}; {reply} arrives via inbox (or pass --wait)")
     s, done = store.wait_for(sid, lambda s: s["asks"][e["ask"]]["answer"] or s["asks"][e["ask"]]["cancelled"], wait)
     if done is None: return report(ctx, dict(ask=e["ask"], answer=None), f"{e['ask']}: no answer yet; it will arrive via inbox")

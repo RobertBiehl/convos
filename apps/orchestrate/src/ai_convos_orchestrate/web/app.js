@@ -538,9 +538,10 @@ async function resolveAsk(ask, body, okText) {
   await act(body, okText);
   S.askPick[ask.id] = [];
 }
-const answer = (ask, choices, text = "") => resolveAsk(ask, { kind: "answer", ask: ask.id, choices, text }, ask.kind === "permission" ? `${choices[0]}` : ask.kind === "action" ? (choices[0] === "Done" ? "Marked done; the agent is told" : "Sent to the agent") : "Answer sent");
+// a credential card takes its values in its own fields (SecretFields), so the keys that answer other cards lead there
+const answer = (ask, choices, text = "") => ask.kind === "secret" ? document.querySelector(`[data-ask="${ask.id}"] input`)?.focus() : resolveAsk(ask, { kind: "answer", ask: ask.id, choices, text }, ask.kind === "permission" ? `${choices[0]}` : ask.kind === "action" ? (choices[0] === "Done" ? "Marked done; the agent is told" : "Sent to the agent") : "Answer sent");
 // what the agent waits on you for: a question, a permission, or an action only you can take (the agent's need)
-const ASK_LABEL = { permission: "Permission", action: "Your action", question: "Question" };
+const ASK_LABEL = { permission: "Permission", action: "Your action", question: "Question", secret: "Credentials" };
 // a question the conversation has moved past: it leaves the board, and the agent is told it was dismissed unanswered
 const dismiss = (ask) => ask.kind !== "permission" && resolveAsk(ask, { kind: "dismiss", ask: ask.id }, `${ask.id} dismissed; the agent is told`);
 // what a question rests on: the results it names, then the other results on its row; pictures first, as they decide most
@@ -600,6 +601,7 @@ function commands() {
     { group: "Sessions", keys: ["⇧", "R"], label: "Restart session on its conversation (applies an agent update)", run: restartSession, when: s && s.agent },
     { group: "Sessions", keys: ["⇧", "X"], label: s?.closed ? "Reopen session" : "Close session (keeps its board)", run: () => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed"), when: s },
     { group: "Sessions", keys: ["."], label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: () => set({ closed: !S.closed }) },
+    { group: "View", keys: [], label: "Credentials: what agents' tools may use on this computer", run: () => set({ overlay: { kind: "credentials" } }) },
     { group: "View", keys: ["i"], label: "Convos on this computer: is the archive current, sync, relay, disk", run: () => set({ overlay: { kind: "convos" } }) },
     { group: "View", keys: ["⇧", "L"], label: "Toggle light / dark", run: toggleTheme },
     { group: "View", keys: ["⌘", "K"], label: "Command palette", phone: false, run: () => set({ overlay: { kind: "palette" } }) },
@@ -881,11 +883,31 @@ function Question({ a, d, here }) {
     ${docs.length ? html`<div class="rrow">${docs.map((x) => html`<${ResultChip} key=${x.id} a=${x} tag onOpen=${peek(x)} />`)}</div>` : null}
     ${a.detail ? html`<${Md} text=${a.detail} cls="qd" />` : null}
     ${ctx.length ? html`<div class="qctx"><div class="qcl">In the thread on ${a.target || "the session"} since you last wrote there</div>${ctx.map((c) => html`<div key=${c.id} class="qcm"><div class="qch"><span dangerouslySetInnerHTML=${{ __html: refLink(d.summary.id, c.id, c.id) || c.id }} />${c.actor !== "agent" ? html`<span>${c.actor}</span>` : null}<span>${ago(c.at)}</span></div><${Md} text=${c.text} /></div>`)}</div>` : null}
-    ${a.options.length ? html`<div class="opts">${a.options.map((o, i) => html`<button class="opt ${pick.includes(o) ? "on" : ""}" onClick=${(e) => { e.stopPropagation(); if (!a.multi) return answer(a, [o], note.current?.value || ""); S.askPick[a.id] = pick.includes(o) ? pick.filter((x) => x !== o) : [...pick, o]; paint(); }}>${focus && i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${o}</button>`)}</div>` : null}
-    ${focus || !a.options.length ? html`<div class="note"><input ref=${note} placeholder=${a.kind === "action" ? "Optional note: what you saw, why you can't" : a.options.length ? "Optional note" : "Your answer"} onKeyDown=${(e) => { if (e.key === "Enter") { e.preventDefault(); answer(a, pick, e.target.value); } if (e.key === "Escape") { e.target.blur(); set({ askFocus: null }); } }} /><button class="abtn primary" onClick=${(e) => { e.stopPropagation(); answer(a, pick, note.current?.value || ""); }}>Send ${K("↵")}</button></div>` : null}
-    ${focus ? html`<div style="margin-top:8px;color:var(--faint);font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px 14px"><${Hot} k=${a.options.length ? ["1", "…", String(Math.min(9, a.options.length))] : "Tab"}>${a.multi ? "toggle" : "choose"}<//><${Hot} k="Tab">note<//><${Hot} k="↵">send<//>${ev.some((x) => !outside(x)) ? html`<${Hot} k="Space">results<//>` : null}${many ? html`<${Hot} k="a">next question<//>` : null}${a.kind !== "permission" ? html`<${Hot} k="⌫">dismiss<//>` : null}<${Hot} k="Esc">later<//></div>` : null}
+    ${a.kind === "secret" ? html`<${SecretFields} a=${a} />` : null}
+    ${a.kind !== "secret" && a.options.length ? html`<div class="opts">${a.options.map((o, i) => html`<button class="opt ${pick.includes(o) ? "on" : ""}" onClick=${(e) => { e.stopPropagation(); if (!a.multi) return answer(a, [o], note.current?.value || ""); S.askPick[a.id] = pick.includes(o) ? pick.filter((x) => x !== o) : [...pick, o]; paint(); }}>${focus && i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${o}</button>`)}</div>` : null}
+    ${a.kind !== "secret" && (focus || !a.options.length) ? html`<div class="note"><input ref=${note} placeholder=${a.kind === "action" ? "Optional note: what you saw, why you can't" : a.options.length ? "Optional note" : "Your answer"} onKeyDown=${(e) => { if (e.key === "Enter") { e.preventDefault(); answer(a, pick, e.target.value); } if (e.key === "Escape") { e.target.blur(); set({ askFocus: null }); } }} /><button class="abtn primary" onClick=${(e) => { e.stopPropagation(); answer(a, pick, note.current?.value || ""); }}>Send ${K("↵")}</button></div>` : null}
+    ${focus && a.kind !== "secret" ? html`<div style="margin-top:8px;color:var(--faint);font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px 14px"><${Hot} k=${a.options.length ? ["1", "…", String(Math.min(9, a.options.length))] : "Tab"}>${a.multi ? "toggle" : "choose"}<//><${Hot} k="Tab">note<//><${Hot} k="↵">send<//>${ev.some((x) => !outside(x)) ? html`<${Hot} k="Space">results<//>` : null}${many ? html`<${Hot} k="a">next question<//>` : null}${a.kind !== "permission" ? html`<${Hot} k="⌫">dismiss<//>` : null}<${Hot} k="Esc">later<//></div>` : null}
     ${next ? html`<button class="mnext" onClick=${(e) => { e.stopPropagation(); next.run(); }}><span>${next.label}</span>${G.back}</button>` : null}
   </div>`;
+}
+
+// a credential card: its values go from this form straight into the keychain of the computer orchestrate runs on; the agent, the board
+// and the archive only ever see the names. A name that reads like a user name shows as you type it
+function SecretFields({ a }) {
+  const form = useRef(), [busy, setBusy] = useState(false), user = (n) => /user|login|account|email/i.test(n);
+  const save = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const values = Object.fromEntries(a.options.map((n) => [n, form.current.elements[n].value]));
+    if (Object.values(values).some((v) => !v)) return toast("Fill in every field", true);
+    setBusy(true);
+    try { await api.post("/api/credentials", { session: S.cur, ask: a.id, set: values }); form.current.reset(); toast("Saved in the keychain; the agent learns only that it is set"); loadDetail(S.cur); } catch (err) { fail(err); }
+    setBusy(false);
+  };
+  return html`<form class="secret" ref=${form} onSubmit=${save} onClick=${(e) => e.stopPropagation()}>
+    ${a.options.map((n) => html`<label key=${n}><code>${n}</code><input name=${n} type=${user(n) ? "text" : "password"} autocomplete=${user(n) ? "username" : "current-password"} autocapitalize="off" spellcheck="false" /></label>`)}
+    <div class="shint">${G.lock}<span>Goes straight into this computer's keychain. The agent only learns that it is set.</span></div>
+    <button class="abtn primary" disabled=${busy}>Save in keychain</button>
+  </form>`;
 }
 
 const linkLabel = (url) => {
@@ -1401,6 +1423,7 @@ function Overlay() {
   if (o.kind === "look") return html`<${Look} />`;
   if (o.kind === "convos") return html`<${ConvosSheet} />`;
   if (o.kind === "phone") return html`<${Phone} />`;
+  if (o.kind === "credentials") return html`<${Credentials} />`;
   return null;
 }
 
@@ -1497,6 +1520,26 @@ function Devices({ n }) {
       <button class="abtn" title="Signs this device out at once; it can come back only with the current link" onClick=${() => setLan({ disconnect: d.id })}>Disconnect</button></div>`)}
     ${!list.length ? html`<p class="none">No device paired yet.</p>` : null}
   </section>`;
+}
+// the credentials orchestrate saved in this computer's keychain: names, who set them and when, never a value. Saving a name again replaces it
+function Credentials() {
+  const [c, setC] = useState(null), form = useRef(), close = () => set({ overlay: null }), load = () => api.get("/api/credentials").then(setC).catch(fail);
+  useEffect(() => { load(); }, []);
+  useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
+  const run = (body, msg) => api.post("/api/credentials", body).then(() => { toast(msg); load(); }, fail);
+  const add = (e) => { e.preventDefault(); const f = form.current.elements, name = f.name.value.trim(); run({ set: { [name]: f.value.value } }, `Saved ${name} in the keychain`).then(() => form.current.reset()); };
+  return html`<${Modal} title="Credentials" wide onClose=${close} footer=${html`<span class="grow">Values live only in the login keychain. Agents and the board see names; a tool reads a value at the moment of use.</span>`}>
+    <div class="mbody">
+      <p class="cnote">Tools read each one with <code>security find-generic-password -a ${c?.account || "$USER"} -s NAME -w</code>. Agents ask for missing ones with a credential card.</p>
+      <section class="devices"><h5>Saved by orchestrate</h5>
+        ${(c?.items || []).map((i) => html`<div class="dev" key=${i.name}><span class="dot ${i.present ? "live" : ""}" title=${i.present ? "In the keychain" : "Missing from the keychain"} />
+          <div><b><code>${i.name}</code></b><small>${i.present ? `set ${ago(i.set)} ago by ${i.by}` : "missing from the keychain"}${i.ask ? ` · ${i.session}:${i.ask}` : ""}</small></div>
+          <button class="abtn danger" title="Deletes it from the keychain" onClick=${() => run({ delete: i.name }, `Deleted ${i.name} from the keychain`)}>Delete</button></div>`)}
+        ${c && !c.items.length ? html`<p class="none">None yet.</p>` : null}
+      </section>
+      <form class="secret add" ref=${form} onSubmit=${add}><label><span>Name</span><input name="name" placeholder="letterxpress-api-key" autocapitalize="off" spellcheck="false" /></label><label><span>Value</span><input name="value" type="password" autocomplete="current-password" /></label><button class="abtn primary">Save in keychain</button></form>
+    </div>
+  <//>`;
 }
 function Phone() {
   const n = S.net, [qr, setQr] = useState(null), close = () => set({ overlay: null });

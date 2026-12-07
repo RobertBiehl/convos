@@ -5,7 +5,7 @@ the launch URL), a loopback Host header, and, for writes, a custom header no cro
 The user can turn on a second listener on this computer's home-network IPv4 address (a phone on the
 same Wi-Fi): it has its own token, answers private addresses only, and cannot change the network setting.
 """
-import base64, collections, faulthandler, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, webbrowser
+import base64, collections, faulthandler, getpass, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, webbrowser
 from pathlib import Path
 from . import store, runtime, channels, overview, transcripts
 
@@ -116,6 +116,32 @@ def set_network(body):
     net_save(dict(lan=bool(body.get("lan", s["lan"])), token=secrets.token_urlsafe(24) if body.get("rotate") or off == "all" or not s["token"] else s["token"], devices=devices))
     lan_listen()
 
+# credentials: a card's values go straight into this computer's login keychain, as the generic password a tool reads with
+# `security find-generic-password -a $USER -s NAME -w`. security takes the command on stdin, so a value is never on a command line,
+# and the item lets /usr/bin/security read it, so a tool on a headless Mac meets no dialog. Only names, who set them and when are kept
+# (credentials.json); no event, answer, log or archive row holds a value.
+def keychain(): return [k] if (k := os.environ.get("CONVOS_ORCHESTRATE_KEYCHAIN")) else []  # a keychain file instead of the login one
+def cred_path(): return store.root()/"credentials.json"
+def creds(): return json.loads(cred_path().read_text()) if cred_path().exists() else {}
+def in_keychain(name): return subprocess.run(["security", "find-generic-password", "-a", getpass.getuser(), "-s", name, *keychain()], capture_output=True).returncode == 0
+
+def set_credentials(values, by, sid=None, ask=None):
+    """Save credentials, from their card (sid, ask: the agent then hears only that they are set) or the Credentials page."""
+    if not values or not all(store.CRED_NAME.fullmatch(n) and v for n, v in values.items()): raise ValueError("Each credential needs a value and a name of letters, digits, . _ -")
+    if ask and ((a := store.load(sid)["asks"][ask])["kind"] != "secret" or a["answer"] or a["cancelled"] or set(values) != set(a["options"])): raise ValueError(f"{ask} is not an open request for exactly these credentials")
+    user, kc = getpass.getuser(), "".join(f" {k}" for k in keychain())
+    refused = [n for n, v in values.items() if subprocess.run(["security", "-i"], input=f"add-generic-password -U -a {user} -s {n} -T /usr/bin/security -X {v.encode().hex()}{kc}\n", capture_output=True, text=True, timeout=30).returncode or not in_keychain(n)]
+    if refused: raise ValueError(f"The keychain did not take {', '.join(refused)}; is it unlocked?")
+    store.core.atomic_json(cred_path(), {**creds(), **{n: dict(set=store.now(), by=by, session=sid, ask=ask) for n in values}})
+    if ask: (store.emit(sid, "answer", "user", f"Saved in this computer's login keychain (account {user}, service = each name). Tools read them there at the moment of use; never print or log a value.", ask=ask, choices=sorted(values)), background(runtime.deliver, sid))
+    return sorted(values)
+
+def forget_credential(name):
+    if name not in creds(): raise ValueError(f"{name} is not a credential orchestrate saved")
+    subprocess.run(["security", "delete-generic-password", "-a", getpass.getuser(), "-s", name, *keychain()], capture_output=True)
+    store.core.atomic_json(cred_path(), {k: v for k, v in creds().items() if k != name})
+    return True
+
 def version():
     """Changes when the server restarts or the web app's files change and have settled for 2s: open tabs reload in place, never mid-edit."""
     stats = [(p.name, (st := p.stat()).st_mtime_ns, st.st_size) for p in sorted(WEB.rglob("*")) if p.is_file()]
@@ -193,6 +219,7 @@ def act(body):
         background(runtime.deliver, sid)
         return dict(comment=e["comment"])
     if kind == "answer":
+        if store.load(sid)["asks"][body["ask"]]["kind"] == "secret": raise ValueError("Enter credentials in their card: the values go to the keychain, never to the agent")
         s, e = store.emit(sid, "answer", "user", body.get("text", "").strip(), ask=body["ask"], choices=body.get("choices", []))
         if t := s["asks"][body["ask"]]["target"]: store.mark_seen(sid, [t])
         if s["asks"][body["ask"]]["kind"] != "permission": background(runtime.deliver, sid)
@@ -333,6 +360,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/convos": return self.send(200, overview.overview(query.get("fresh") == "1"))
         if path == "/api/codex/resets": return self.send(200, runtime.codex_resets())
         if path == "/api/network": return self.send(200, network(not self.lan))
+        if path == "/api/credentials": return self.send(200, dict(account=getpass.getuser(), items=[dict(name=n, present=in_keychain(n), **m) for n, m in sorted(creds().items())]))
         if path == "/api/stream": return self.stream()
         self.send(404, {"error": "not found"})
 
@@ -385,6 +413,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/convos/sync": return self.send(200, overview.start_sync(bool(body.get("local_only"))))
             # who may reach this server is decided at the computer, never from the network it would open to
             if path == "/api/network": return self.send(403, {"error": "Change the network setting on the computer itself"}) if self.lan else (set_network(body), self.send(200, network(True)))[1]
+            if path == "/api/credentials":
+                by = SERVER["devices"].get(self.device(), {}).get("name", "a paired device") if self.lan else "this computer"
+                return self.send(200, dict(ok=forget_credential(body["delete"])) if "delete" in body else dict(set=set_credentials(body["set"], by, body.get("session"), body.get("ask"))))
             if path == "/api/seen":
                 store.mark_seen(body["session"], [i for i in body["items"] if i in store.load(body["session"])["items"]])
                 return self.send(200, dict(ok=True))

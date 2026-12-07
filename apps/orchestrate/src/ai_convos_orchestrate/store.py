@@ -4,7 +4,7 @@ Each orchestrate session is one archive conversation (source='orchestrate'). Eve
 message whose metadata carries a versioned event; projections in view.json are disposable caches
 rebuilt from the archive whenever they are missing or marked dirty.
 """
-import codecs, json, mimetypes, os, threading, time, uuid
+import codecs, json, mimetypes, os, re, threading, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from ai_convos import cli as core
@@ -17,7 +17,8 @@ STATUSES = ("planned", "working", "blocked", "done", "failed", "skipped")
 # statuses a row can carry a reason for (--why); blocked rows set by an agent must
 EXPLAINED = ("blocked", "failed", "skipped")
 # what the agent waits on the user for: a question or permission to answer, or an action only the user can take (need)
-LEAD, NEEDED = {"question": "Q:", "permission": "Q:", "action": "Action:"}, ["Done", "Can't"]
+LEAD, NEEDED = {"question": "Q:", "permission": "Q:", "action": "Action:", "secret": "Credentials:"}, ["Done", "Can't"]
+CRED_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 # Session status precedence: anything that needs the user wins, then live work, then trouble.
 PRECEDENCE = ("input", "working", "blocked", "failed", "planned")
 STATUS_LABEL = {"input": "waiting for the user", "done": "done", "failed": "failed", "closed": "closed"}

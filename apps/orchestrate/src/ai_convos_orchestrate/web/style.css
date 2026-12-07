@@ -208,6 +208,19 @@ span.si > svg, span.si > span, span.si > span > svg { position: absolute; inset:
 .qcard .note { display: flex; gap: 8px; margin-top: 10px; }
 .qcard .note input { flex: 1; background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 6px 10px; outline: none; }
 .qcard .note input:focus { border-color: var(--input); }
+/* a credential card and the Credentials page: one labelled field per name, then save */
+.secret { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: 8px 10px; margin-top: 10px; }
+.secret > * { grid-column: 1 / -1; }
+.secret label { display: grid; grid-template-columns: subgrid; align-items: center; }
+.secret label code, .secret label span { font-size: 12px; color: var(--dim); }
+.secret input { background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 6px 10px; outline: none; font: 13px var(--mono); min-width: 0; }
+.secret input:focus { border-color: var(--input); }
+.secret .shint { display: flex; gap: 6px; align-items: center; color: var(--faint); font-size: 11.5px; }
+.secret .shint svg { width: 13px; height: 13px; flex: none; }
+.secret .abtn { justify-self: start; }
+.secret.add { margin: 14px 0 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.mbody .cnote { color: var(--dim); margin: 0 0 12px; }
+@media (max-width: 860px) { .secret { grid-template-columns: 1fr; } .secret label { gap: 4px; } .secret input { font-size: 16px; } .secret .abtn { justify-self: stretch; } }
 .qcard.answered { animation: away .45s var(--ease) forwards; }
 .qcard .qh code, .qline code { font: 11px var(--mono); color: var(--faint); }
 .qcard .qx { all: unset; cursor: pointer; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 5px; font-size: 15px; line-height: 1; color: var(--faint); margin-right: -6px; }

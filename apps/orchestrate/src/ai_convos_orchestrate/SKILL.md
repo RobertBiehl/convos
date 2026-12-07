@@ -37,6 +37,7 @@ detected, pass `-s SESSION` on every later command. Then put your work on the bo
 | `say "TEXT" [--on ITEM] [--reply COMMENT]` | Write in the session chat, or in an item's thread. |
 | `ask "QUESTION" [-o A -o B] [--multi] [--on ITEM] [--detail MD] [--wait SEC]` | Ask the user. The item shows *needs you* until answered. |
 | `need "WHAT THE USER DOES" [--on ITEM] [--detail MD] [--wait SEC]` | Ask the user to do something only they can. The item shows *needs you* until they mark it Done or Can't. |
+| `need-secret NAME... [--why WHAT_FOR] [--on ITEM] [--wait SEC]` | Ask the user for credentials (API keys, passwords). Their card saves each value in this computer's keychain; you hear only that they are set. |
 | `withdraw QUESTION...` | Take back open questions or needs that no longer apply. |
 | `inbox [--wait SEC]` | Receive user comments and answers not yet delivered to you. |
 | `show` | Your board as the user sees it. Rows are marked `· unseen by the user`, `· archivable`, or `(archived)`. |
@@ -54,6 +55,14 @@ and the user's Done or Can't (with an optional note) reaches you like an answer.
 question (`ask`). Blocked is for blockers outside the user's hands, and a blocked row must say why in
 one line the user reads on the row itself: `set i4 --status blocked --why "Waits for the CI runner"`.
 Failed and skipped rows take a `--why` too. A new status drops the old reason.
+
+Never ask for a password, API key, or token with `ask` or in chat, and never print, log, attach, or
+commit one: whatever enters your history stays there. Ask for it by name instead:
+`need-secret letterxpress-api-username letterxpress-api-key --why "Send letters through LetterXpress" --on i4`.
+The user's card writes the values into the login keychain (account `$USER`, service = each name).
+Read one at the moment of use, inside the command or script that needs it, so its output never shows
+it: `security find-generic-password -a "$USER" -s NAME -w`. Without `-w` the same command only checks
+that it is set; ask for the missing ones only.
 
 Give a row an ETA when you start work that takes a while: `--eta 45m`, `2h`, `18:30`, or an ISO
 time (`--eta none` clears it). The user sees it on the row, and it turns overdue once it passes;

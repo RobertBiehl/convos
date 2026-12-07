@@ -94,6 +94,7 @@ install`) documents the tools; how an agent uses them is left to the agent.
 | `say TEXT [--on ITEM] [--reply C]` | Write in a thread: answers to the user, not status recaps (changed rows already show as unread). A `say` that is not a reply ends with that reminder. |
 | `ask Q [-o A -o B] [--multi] [--on ITEM] [--detail MD] [--wait S]` | Ask the user. The card shows the results the question names, the results on its item, and the agent's messages in its thread since the user last wrote there. |
 | `need ACTION [--on ITEM] [--detail MD] [--wait S]` | Ask the user to do something only they can (run a test on their hardware, sign in). The card reads **Your action** and offers Done and Can't with an optional note; the reply reaches the agent like an answer (`Action: ... -> Done`). |
+| `need-secret NAME... [--why W] [--on ITEM] [--wait S]` | Ask the user for credentials. The card reads **Credentials** and has one field per name; its values go to the keychain (see *Credentials*), and the agent hears only `Credentials: ... -> NAMES` with where tools read them. |
 | `withdraw Q...` | Take back open questions or needs that no longer apply. |
 | `inbox [--wait S]` | Pull undelivered comments, answers, and notices. |
 | `spawn PROMPT --on ITEM [--provider claude-code\|codex\|muse\|antigravity] [--model M] [--permission P]` | Start a child session working for this item. On the same agent, it runs with this session's permission unless `--permission` says otherwise. |
@@ -359,3 +360,23 @@ session chat. The back arrow and the browser's back gesture step out, and a prev
 first; panes slide in and out like a native app. Answer buttons are full width, the composer has a send
 button, and a question card ends in **Next question ›** (or **Next: SESSION**). The keyboard's commands are
 behind **⋯** in the top bar: the command palette as a bottom sheet, without the keyboard-only entries.
+
+### Credentials
+
+Agents need API keys and passwords, and anything typed into a chat stays in the agent's history. So
+an agent asks for credentials by name (`need-secret letterxpress-api-username letterxpress-api-key
+--why ...`), and the card shows one field per name: usernames as text, the rest masked. **Save in
+keychain** sends the values to the server, which writes each into this computer's login keychain
+(account `$USER`, service = its name) and answers the agent with the names only. A tool reads a value
+at the moment of use with `security find-generic-password -a "$USER" -s NAME -w`.
+
+- Values never reach the event log, the archive, the agent, or a command line: the server passes them
+  to `security -i` on stdin, hex-encoded. Each item trusts `/usr/bin/security`, so reading it later
+  needs no dialog on a Mac nobody sits at.
+- A credential card takes no typed answer; the board refuses one, so a value cannot slip into the
+  answer text.
+- The card works from a paired phone like any other, over the LAN's HTTPS; the list then records the
+  device as the one that set it.
+- **Credentials** in the command palette lists what orchestrate saved, with who set it and when and
+  whether it is still in the keychain, adds one by hand, and deletes one. Only names and these notes
+  are kept, in `~/.convos/orchestrate/credentials.json`; orchestrate deletes nothing it did not save.
