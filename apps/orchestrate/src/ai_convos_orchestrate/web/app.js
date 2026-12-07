@@ -60,6 +60,7 @@ const provName = (p) => PROV_NAME[p] || p;
 const home = (p) => S.meta && p?.startsWith(S.meta.home) ? "~" + p.slice(S.meta.home.length) : p;
 const span = (s) => s < 45 ? "now" : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
 const ago = (ts) => ts ? span((Date.now() - new Date(ts)) / 1000) : "";
+const rel = (s) => s === "now" ? "just now" : `${s} ago`;
 // an agent's estimate for an open row: how long is left, or how far past it the row is (the 30 s repaint keeps it current)
 function etaOf(it) {
   if (!it.eta || !["planned", "working", "blocked"].includes(it.status)) return null;
@@ -1512,7 +1513,7 @@ function NetSwitch() {
 }
 // what connects: this computer's tabs, and every paired device with where it was last seen; each can be disconnected, or all
 function Devices({ n }) {
-  const list = n.devices || [], rel = (s) => s === "now" ? "just now" : `${s} ago`;
+  const list = n.devices || [];
   return html`<section class="devices"><h5>Connected devices<span class="grow" />${list.length ? html`<button class="abtn danger" onClick=${() => setLan({ disconnect: "all" })}>Disconnect all</button>` : null}</h5>
     <div class="dev local"><span class="dot ${n.tabs ? "live" : ""}" /><div><b>This computer</b><small>${n.tabs} open ${n.tabs === 1 ? "tab" : "tabs"} · always allowed</small></div></div>
     ${list.map((d) => html`<div class="dev" key=${d.id}><span class="dot ${d.live ? "live" : ""}" title=${d.live ? "Connected now" : "Not connected now"} />
@@ -1533,7 +1534,7 @@ function Credentials() {
       <p class="cnote">Tools read each one with <code>security find-generic-password -a ${c?.account || "$USER"} -s NAME -w</code>. Agents ask for missing ones with a credential card.</p>
       <section class="devices"><h5>Saved by orchestrate</h5>
         ${(c?.items || []).map((i) => html`<div class="dev" key=${i.name}><span class="dot ${i.present ? "live" : ""}" title=${i.present ? "In the keychain" : "Missing from the keychain"} />
-          <div><b><code>${i.name}</code></b><small>${i.present ? `set ${ago(i.set)} ago by ${i.by}` : "missing from the keychain"}${i.ask ? ` · ${i.session}:${i.ask}` : ""}</small></div>
+          <div><b><code>${i.name}</code></b><small>${i.present ? `set ${rel(ago(i.set))} by ${i.by}` : "missing from the keychain"}${i.ask ? ` · ${i.session}:${i.ask}` : ""}</small></div>
           <button class="abtn danger" title="Deletes it from the keychain" onClick=${() => run({ delete: i.name }, `Deleted ${i.name} from the keychain`)}>Delete</button></div>`)}
         ${c && !c.items.length ? html`<p class="none">None yet.</p>` : null}
       </section>
