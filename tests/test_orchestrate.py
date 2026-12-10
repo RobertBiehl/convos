@@ -320,26 +320,27 @@ def test_lan_address_is_private_or_none():
 
 def test_context_fill_and_auto_compact_point(tmp_path, monkeypatch):
     """The context bar: tokens after the last main-chain reply against the model's window, the tick where Claude Code
-    auto-compacts (settings over account defaults, gone when auto-compact is off), unknown right after a compaction; Codex too."""
+    auto-compacts (settings over account defaults, gone when auto-compact is off) and from where it compacts when left idle,
+    unknown right after a compaction; Codex too."""
     conf, cwd = tmp_path / "conf", tmp_path / "proj"
     (conf).mkdir(); (cwd / ".claude").mkdir(parents=True)
     (conf / ".claude.json").write_text(json.dumps({"cachedGrowthBookFeatures": {"tengu_glimmering_blanket": {"windows": {"claude-opus-5-5": 400000}}}}))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(conf))
     for k in ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "DISABLE_AUTO_COMPACT"): monkeypatch.delenv(k, raising=False)
-    reply = lambda model, n, side=False: dict(type="assistant", isSidechain=side, message=dict(model=model, content=[], usage=dict(input_tokens=2, cache_read_input_tokens=n, cache_creation_input_tokens=1000, output_tokens=98)))
+    reply = lambda model, n, side=False: dict(type="assistant", isSidechain=side, timestamp="2026-12-10T07:00:00Z", message=dict(model=model, content=[], usage=dict(input_tokens=2, cache_read_input_tokens=n, cache_creation_input_tokens=1000, output_tokens=98)))
     path = tmp_path / "t.jsonl"
     write = lambda *es: path.write_text("".join(json.dumps(e) + "\n" for e in es))
     paths = {"claude-code": path, "codex": tmp_path / "rollout.jsonl"}
     monkeypatch.setattr(transcripts, "transcript", lambda meta: paths[meta["provider"]])
     meta = dict(provider="claude-code", provider_session="x", cwd=str(cwd))
     write(reply("claude-opus-5-5", 120000), reply("claude-haiku-5-5", 5, side=True))
-    assert transcripts.context(meta) == dict(used=121100, window=1_000_000, compacts=367000)
-    (cwd / ".claude" / "settings.json").write_text(json.dumps({"modelSettings": {"claude-sonnet-4-5": {"autoCompactWindow": "150k"}}}))
+    assert transcripts.context(meta) == dict(used=121100, window=1_000_000, compacts=367000, idle=200_000, idle_after=3240, at="2026-12-10T07:00:00Z")
+    (cwd / ".claude" / "settings.json").write_text(json.dumps({"modelSettings": {"claude-sonnet-4-5": {"autoCompactWindow": "150k"}}, "env": {"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "120k"}}))
     write(reply("claude-sonnet-4-5", 50000), dict(type="system", subtype="compact_boundary"))
-    assert transcripts.context(meta) == dict(used=None, window=200_000, compacts=117000)
-    (conf / "settings.json").write_text(json.dumps({"autoCompactEnabled": False}))
+    assert transcripts.context(meta) | dict(at=None) == dict(used=None, window=200_000, compacts=117000, idle=120_000, idle_after=3240, at=None)
+    (conf / "settings.json").write_text(json.dumps({"autoCompactEnabled": False, "idleCompaction": False}))
     write(reply("claude-sonnet-4-5", 50000), dict(type="user", message=dict(content='"subtype":"compact_boundary" quoted')))
-    assert transcripts.context(meta) == dict(used=51100, window=200_000, compacts=None)
+    assert transcripts.context(meta) | dict(at=None) == dict(used=51100, window=200_000, compacts=None, idle=None, idle_after=3240, at=None)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text("model_auto_compact_token_limit = 220000\n")
     paths["codex"].write_text(json.dumps(dict(type="event_msg", payload=dict(type="token_count", info=dict(last_token_usage=dict(total_tokens=90000), model_context_window=258400)))) + "\n")

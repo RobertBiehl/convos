@@ -199,6 +199,7 @@ def enqueued(meta):
 # Claude Code auto-compacts this far below its auto-compact window: room for the reply (20k) and a margin (13k). Measured
 # against its own compactions: a 400k window compacts once a reply leaves the context past 367k.
 BUFFER = 33_000
+IDLE = 54  # minutes a conversation sits idle before Claude Code compacts it, ahead of its one-hour prompt cache expiring
 # models with a 200k window; every later one (and any id Claude Code does not know) has 1M
 NARROW = re.compile(r"claude-(?:3|(?:opus|sonnet|haiku)-4(?:-[0-6])?(?:-\d{8})?$)")
 
@@ -216,22 +217,34 @@ def account_windows(path, mtime):
     """The auto-compact window Claude Code picks per model when the user set none, as its cached account flags carry it."""
     return read_json(path).get("cachedGrowthBookFeatures", {}).get("tengu_glimmering_blanket", {}).get("windows", {})
 
+def claude_settings(cwd):
+    """Claude Code's settings for a session as layers, nearest first (project local, project, user), and its environments."""
+    conf = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()
+    layers = [read_json(p) for p in (Path(cwd)/".claude"/"settings.local.json", Path(cwd)/".claude"/"settings.json", conf/"settings.json")]
+    return conf, layers, [os.environ, *(l.get("env") or {} for l in layers)]
+
 def compact_window(model, cwd):
     """Claude Code's auto-compact window for a model, as the session's settings choose it (the environment first, then
     project over user settings, a per-model choice over a general one), else its per-model default; None with auto-compact
     off. A window set inside a running session with /autocompact is not visible from outside it."""
-    conf = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()
-    layers = [read_json(p) for p in (Path(cwd)/".claude"/"settings.local.json", Path(cwd)/".claude"/"settings.json", conf/"settings.json")]
-    env = [os.environ, *(l.get("env") or {} for l in layers)]
+    conf, layers, env = claude_settings(cwd)
     if any(e.get("DISABLE_AUTO_COMPACT") not in (None, "", "0", "false") for e in env) or any(l.get("autoCompactEnabled") is False for l in layers): return None
     flags = conf/".claude.json" if "CLAUDE_CONFIG_DIR" in os.environ else Path.home()/".claude.json"
     try: defaults = account_windows(flags, flags.stat().st_mtime_ns)
     except OSError: defaults = {}
     return next((n for v in [*(e.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW") for e in env), *((l.get("modelSettings") or {}).get(model, {}).get("autoCompactWindow") for l in layers), *(l.get("autoCompactWindow") for l in layers), defaults.get(model)] if (n := size(v))), None)
 
+def idle_minimum(cwd):
+    """From how many tokens Claude Code compacts a conversation left idle (about IDLE minutes, before its one-hour prompt
+    cache expires): 200k unless CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS says otherwise; None with idleCompaction off."""
+    _, layers, env = claude_settings(cwd)
+    if any(l.get("idleCompaction") is False for l in layers): return None
+    return next((n for e in env if (n := size(e.get("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS")))), 200_000)
+
 def claude_context(path, cwd):
-    """Tokens in context after the last reply (what the next request sends), the model's window and where it auto-compacts.
-    Right after a compaction the size is unknown until the next reply."""
+    """Tokens in context after the last reply (what the next request sends), the model's window, where it auto-compacts, and
+    from how many tokens it compacts once left idle for idle_after seconds after that reply (at). Right after a compaction the
+    size is unknown until the next reply."""
     lines = tail(path, 1 << 20)
     for i in range(len(lines)-1, -1, -1):
         if b'"usage"' in (line := lines[i]) and (e := entry(line)) and e.get("type") == "assistant" and not e.get("isSidechain") and (m := e["message"]).get("model", "<synthetic>") != "<synthetic>":
@@ -239,7 +252,8 @@ def claude_context(path, cwd):
             window = 1_000_000 if "[1m]" in model or not NARROW.match(model) else 200_000
             compacted = any(b'"compact_boundary"' in l and (b := entry(l)) and b.get("subtype") == "compact_boundary" for l in lines[i+1:])
             return dict(used=None if compacted else u["input_tokens"]+u.get("cache_read_input_tokens", 0)+u.get("cache_creation_input_tokens", 0)+u["output_tokens"],
-                        window=window, compacts=(w := compact_window(model.removesuffix("[1m]"), cwd)) and min(w, window)-BUFFER)
+                        window=window, compacts=(w := compact_window(model.removesuffix("[1m]"), cwd)) and min(w, window)-BUFFER,
+                        idle=idle_minimum(cwd), idle_after=IDLE*60, at=e["timestamp"])
     return None
 
 def codex_context(path, cwd):
@@ -256,5 +270,6 @@ CONTEXT, CONTEXTS = {}, {"claude-code": claude_context, "codex": codex_context}
 
 def context(meta):
     """How full this session's context window is: {used, window, compacts} in tokens (used None right after a compaction,
-    compacts None when auto-compaction is off or unknown), or None when its transcript does not say."""
+    compacts None when auto-compaction is off or unknown), for Claude Code also {idle, idle_after, at} (idle None when idle
+    compaction is off), or None when its transcript does not say."""
     return fresh(CONTEXT, meta, lambda path: CONTEXTS[meta["provider"]](path, meta["cwd"])) if meta["provider"] in CONTEXTS else None

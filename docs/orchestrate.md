@@ -181,7 +181,10 @@ window, which orchestrate reads the way Claude Code chooses it: `CLAUDE_CODE_AUT
 `modelSettings.MODEL.autoCompactWindow` and `autoCompactWindow` in the project's and your settings, then
 its per-model default; a window set with `/autocompact` inside a running session is not visible from
 outside it. Codex compacts at `model_auto_compact_token_limit` in its `config.toml`; without one the bar
-has no tick. Right after a compaction the size is unknown until the next reply.
+has no tick. A dotted tick marks where Claude Code's idle compaction starts (200k, or
+`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`; none with `"idleCompaction": false`): a conversation that large, left
+idle about 54 minutes, is compacted before its one-hour prompt cache expires, and the panel says when that
+happens. Right after a compaction the size is unknown until the next reply.
 
 **Usage limits.** When the provider's usage limit stops a session's turn, the IDE shows it on the
 session (in the list, the header, and the session panel, with the provider's own notice) until the

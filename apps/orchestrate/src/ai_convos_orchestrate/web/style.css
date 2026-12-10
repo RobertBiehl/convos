@@ -131,6 +131,7 @@ span.si > svg, span.si > span, span.si > span > svg { position: absolute; inset:
 .ctxbar { position: relative; flex: 1; height: 4px; border-radius: 4px; background: var(--line); }
 .ctxbar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--accent); transition: width .6s var(--ease); }
 .ctxbar .fill.near { background: var(--input); }
+.ctxbar .mark.idle { width: 0; margin-left: -1px; border-left: 2px dotted var(--dim); background: none; box-shadow: none; }
 .ctxbar .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 1px var(--panel); }
 .ctx .ctxn { color: var(--faint); font-size: 10.5px; white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 4.5em; text-align: right; }
 .ctx.big .ctxn { min-width: 0; text-align: left; }
