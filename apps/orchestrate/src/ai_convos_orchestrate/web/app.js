@@ -333,6 +333,7 @@ function connect() {
   es.addEventListener("version", (e) => { const v = JSON.parse(e.data); if (!S.version) S.version = v; else if (v !== S.version) reloadInPlace(); });
   // the open session reloads on every change; a board cached from earlier reloads when it fell behind (or its agent received
   // words since), so switching back is current
+  es.addEventListener("usage", (e) => set({ usage: JSON.parse(e.data) }));
   es.addEventListener("session", (e) => { const s = JSON.parse(e.data); upsert(s); if (s.id === S.cur || behind(s)) scheduleDetail(s.id); paint(); });
 }
 
@@ -535,6 +536,7 @@ function commands() {
     { group: "Sessions", keys: ["⇧", "X"], label: s?.closed ? "Reopen session" : "Close session (keeps its board)", run: () => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed"), when: s },
     { group: "Sessions", keys: ["."], label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: () => set({ closed: !S.closed }) },
     { group: "View", keys: ["i"], label: "Convos on this computer: is the archive current, sync, relay, disk", run: () => set({ overlay: { kind: "convos" } }) },
+    { group: "View", keys: ["u"], label: "Usage limits (5h, week) and each session's share", run: () => set({ overlay: { kind: "usage" } }) },
     { group: "View", keys: ["⇧", "L"], label: "Toggle light / dark", run: toggleTheme },
     { group: "View", keys: ["⌘", "K"], label: "Command palette", phone: false, run: () => set({ overlay: { kind: "palette" } }) },
     { group: "View", keys: ["?"], label: "Keyboard shortcuts", run: () => set({ overlay: { kind: "help" } }) },
@@ -588,7 +590,7 @@ function onKey(e) {
     j: () => move(1), ArrowDown: () => move(1), k: () => move(-1), ArrowUp: () => move(-1), g: top, G: () => move(1e9),
     "[": () => cycle(-1), "]": () => cycle(1), Enter: () => openSelected(), l: () => moveResult(1), ArrowRight: () => moveResult(1), h: () => moveResult(-1), ArrowLeft: () => moveResult(-1),
     " ": look, Escape: () => select(null), e: () => archive(false), E: () => archive(true),
-    c: focusComposer, C: sessionChat, a: focusAsk, i: () => set({ overlay: { kind: "convos" } }),
+    c: focusComposer, C: sessionChat, a: focusAsk, i: () => set({ overlay: { kind: "convos" } }), u: () => set({ overlay: { kind: "usage" } }),
     s: () => it && set({ overlay: { kind: "status", item: it.id } }), o: () => openSelected(),
     n: newSession, N: newSession,
     r: () => s?.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" && act({ kind: "resume" }, "Resuming…"), x: () => s?.origin === "gui" && s.live && act({ kind: "stop" }, "Stopping…"),
@@ -606,6 +608,21 @@ function Progress({ counts, big }) {
   return html`<div class="progress ${big ? "big" : ""}" title=${BAR.filter((k) => counts[k]).map((k) => `${counts[k]} ${STATUS[k]}`).join(" · ")}>${BAR.map((k) => counts[k] ? html`<span class="b-${k}" style=${{ flexGrow: counts[k] }} />` : null)}</div>`;
 }
 
+// how full a session's context window is: filled to what its next request sends, a solid tick where the agent auto-compacts and,
+// for Claude Code, a dotted one from where it compacts a conversation left idle until just before its prompt cache expires
+const tok = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e3)}k`;
+function ContextBar({ c, busy, big }) {
+  if (!c) return null;
+  const at = (n) => `${Math.min(100, n / c.window * 100)}%`, near = c.used != null && c.compacts && c.used >= c.compacts * 0.85;
+  const size = c.used == null ? `Just compacted · its size shows with the next reply · ${tok(c.window)} window` : `${tok(c.used)} of ${tok(c.window)} context (${Math.round(c.used / c.window * 100)}%) · ${c.compacts ? `auto-compacts at ${tok(c.compacts)}${c.used < c.compacts ? `, ${tok(c.compacts - c.used)} left` : ""}` : "auto-compact off or unknown"}`;
+  const due = c.idle && c.used >= c.idle && !busy && new Date(+new Date(c.at) + c.idle_after * 1000);
+  const idle = !c.idle ? null : due > Date.now() ? `Idle compaction at ${clock(due)} unless a message comes first` : c.used != null && c.used < c.idle ? `Idle compaction from ${tok(c.idle)}, ${tok(c.idle - c.used)} away` : `Idle compaction from ${tok(c.idle)} after ${Math.round(c.idle_after / 60)} min idle`;
+  return html`<div class="ctx ${big ? "big" : ""}" title=${idle ? `${size}\n${idle}` : size}>
+    <div class="ctxbar"><span class="fill ${near ? "near" : ""}" style=${{ width: at(c.used || 0) }} />${c.idle && c.idle < c.window ? html`<i class="mark idle" style=${{ left: at(c.idle) }} />` : null}${c.compacts ? html`<i class="mark" style=${{ left: at(c.compacts) }} />` : null}</div>
+    <span class="ctxn">${big ? html`${size}${idle ? html`<br />${idle}` : null}` : c.used == null ? "compacted" : tok(c.used)}</span>
+  </div>`;
+}
+
 function Sidebar() {
   const rows = ordered(), closedCount = S.sessions.filter((s) => s.closed).length;
   return html`<aside class="side">
@@ -619,6 +636,7 @@ function Sidebar() {
             <div class="title">${s.title}</div>
             <div class="sub">${s.limit ? html`<span class="lim" title=${s.limit.text}>${limitOf(s).short}</span>` : s.unheard?.length ? html`<span class="lim" title=${DEAF(s)}>not taking your messages</span>` : s.status === "working" && s.activity ? html`<span class="act">${s.activity.text}</span>` : s.status === "blocked" && s.why ? html`<span class="why" title=${s.why}>${s.why}</span>` : html`<span>${base(s.cwd)}</span><span>·</span><span>${ago(s.updated)}</span>`}</div>
             ${s.items ? html`<div class="mini"><${Progress} counts=${s.counts} /></div>` : null}
+            <${ContextBar} c=${s.context} busy=${s.busy} />
           </div>
           <div class="right">${i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${s.asks ? html`<button class="badge" title="Go to what needs you" onClick=${(e) => { e.stopPropagation(); needYou(s.id); }}>${s.asks}</button>` : unread ? html`<span class="unread" />` : null}${s.live ? html`<span class="dot live" title="live" />` : null}</div>
         </div>`;
@@ -741,8 +759,12 @@ function SessionInfo({ s, d }) {
       ${newer(s) ? html`<span class="m upd">${provName(s.provider)} ${s.agent.installed} is installed: restart to update</span>` : null}
       <span class="m"><code>${home(s.cwd)}</code></span>
       <span class="m"><code>${s.id}</code></span>
+      ${s.provider_session ? html`<button class="m sidcopy" title=${`${provName(s.provider)}'s own session id${s.provider === "claude-code" ? ` (claude --resume ${s.provider_session})` : ""}: click to copy`} onClick=${() => copyText(s.provider_session)}>${provName(s.provider)} <code>${s.provider_session}</code></button>` : null}
       ${d.runtime?.cost ? html`<span class="m">$${d.runtime.cost.toFixed(2)}</span>` : null}
     </div>
+    <${ContextBar} c=${s.context} busy=${s.busy} big />
+    <${SessionUsage} s=${s} />
+    ${s.origin === "gui" && s.provider === "claude-code" && !s.closed && s.context ? html`<div class="btns ctxbtns"><button class="abtn" disabled=${s.busy} title=${s.busy ? "A turn is running; compact once it ends" : "Run Claude Code's /compact now: the conversation is summarized and continues from the summary"} onClick=${() => act({ kind: "compact" }, "Compacting…")}>Compact now</button></div>` : null}
     ${s.origin === "gui" && S.meta.providers?.[s.provider] ? html`<${Tuning} s=${s} /><${Permissions} s=${s} />` : null}
     ${s.unheard?.length ? html`<div class="limitline">${G.clock}<div>${DEAF(s)} A turn it may still run stops.<div class="btns resetbtn"><button class="abtn primary" onClick=${restartSession}>Restart and resend</button></div></div></div>`
       : s.switching?.startsWith("restarting") ? html`<div class="permask"><div>Restarts on its conversation once its current turn ends${s.switching === "restarting at prompt" ? ", or at its next permission prompt" : ""}.</div></div>` : null}
@@ -1296,8 +1318,46 @@ function Overlay() {
   if (o.kind === "status") return html`<${StatusPicker} item=${o.item} />`;
   if (o.kind === "look") return html`<${Look} />`;
   if (o.kind === "convos") return html`<${ConvosSheet} />`;
+  if (o.kind === "usage") return html`<${UsageSheet} />`;
   if (o.kind === "phone") return html`<${Phone} />`;
   return null;
+}
+
+// ---------------------------------------------------------------- usage limits (top bar, u)
+// how full each of the account's limits is, as Anthropic reports it, split by an estimate between the Claude Code sessions on
+// this computer (weighted at API price ratios); what is left of a limit's fill was used elsewhere or by sessions too small to name
+const scopeName = (x) => typeof x === "string" ? x : x?.display_name || x?.name || x?.model || "";
+const limitName = (l) => ({ session: "5h", weekly_all: "Week" })[l.kind] || (l.kind === "weekly_scoped" ? `Week · ${scopeName(l.scope)}` : l.kind.replace(/_/g, " "));
+const pct = (n) => `${n < 10 ? n.toFixed(1) : Math.round(n)}%`;
+const spender = (x) => { const s = S.sessions.find((s) => s.provider_session === x.session); return { s, name: s ? s.title : `${base(x.cwd) || x.session.slice(0, 8)} · not in orchestrate` }; };
+function UsageChip() {
+  const u = S.usage;
+  if (!u?.limits.length) return null;
+  return html`<button class="uchip" title="Usage limits and each session's share (u)" onClick=${() => set({ overlay: { kind: "usage" } })}>${u.limits.map((l, i) => html`<span class="ul ${i ? "wide" : ""}"><b>${limitName(l)}</b><span class="ubar"><span class=${l.percent >= 85 ? "near" : ""} style=${{ width: `${Math.min(100, l.percent)}%` }} /></span>${Math.round(l.percent)}%</span>`)}${K("u")}</button>`;
+}
+function SessionUsage({ s }) {
+  const rows = (S.usage?.limits || []).map((l) => [l, l.sessions.find((x) => x.session === s.provider_session)]).filter(([, x]) => x);
+  if (!rows.length) return null;
+  return html`<button class="susage" title="Estimated from this session's requests; u shows every session" onClick=${() => set({ overlay: { kind: "usage" } })}>Usage: ${rows.map(([l, x]) => `${limitName(l)} ≈ ${pct(x.points)} of the limit`).join(" · ")}</button>`;
+}
+function UsageSheet() {
+  useKeys((e) => { if (e.key === "Escape" || e.key === "u") { e.preventDefault(); set({ overlay: null }); return true; } return false; });
+  const u = S.usage, me = cur()?.provider_session, close = () => set({ overlay: null });
+  const foot = html`<span class="grow">Anthropic reports only how full each limit is. The split is an estimate: each session's requests weighted at API price ratios. Use on claude.ai or other computers is in the total but in no session.</span>`;
+  return html`<${Modal} title="Usage" wide onClose=${close} footer=${foot}><div class="mbody">
+    ${!u ? html`<div class="empty">Checking…</div>` : !u.limits.length ? html`<div class="empty">${u.error || "No usage limits reported yet."}</div>` : null}
+    ${u?.limits.map((l) => {
+      const big = l.sessions.filter((x) => x.share >= 0.03), small = l.sessions.filter((x) => x.share < 0.03), rest = small.reduce((a, x) => a + x.points, 0);
+      const seg = (x) => { const { s, name } = spender(x); return html`<span class="seg ${x.session === me ? "me" : s ? "orch" : ""}" style=${{ width: `${x.points}%` }} title=${`${name}: ≈ ${pct(x.points)} of the limit (${Math.round(x.share * 100)}% of this computer's use)`} onClick=${() => s && (close(), go(s.id))} />`; };
+      return html`<div class="ulimit">
+        <div class="uhead"><b>${limitName(l)}</b><span>${pct(l.percent)} used</span><span class="grow" />${l.resets ? html`<span>resets ${clock(new Date(l.resets))}</span>` : null}</div>
+        <div class="useg">${big.map(seg)}${rest ? html`<span class="seg" style=${{ width: `${rest}%` }} title=${`${small.length} more sessions: ≈ ${pct(rest)}`} />` : null}</div>
+        <div class="ulist">${l.sessions.slice(0, 8).map((x) => { const { s, name } = spender(x); return html`<div class="urow ${x.session === me ? "me" : ""} ${s ? "link" : ""}" onClick=${() => s && (close(), go(s.id))}><span class="ell">${name}</span><span class="n">≈ ${pct(x.points)}</span><span class="sh">${Math.round(x.share * 100)}%</span></div>`; })}
+          ${l.sessions.length > 8 ? html`<div class="urow more">+ ${l.sessions.length - 8} more sessions</div>` : !l.sessions.length ? html`<div class="urow more">No Claude Code requests on this computer in this window.</div>` : null}</div>
+      </div>`;
+    })}
+    ${u?.error && u.limits.length ? html`<div class="urow more">Last update failed: ${u.error}</div>` : null}
+  </div><//>`;
 }
 
 // ---------------------------------------------------------------- Convos on this computer (bottom right, i)
@@ -1442,6 +1502,7 @@ function App() {
       ${deep ? html`<button class="mback" onClick=${up}>${G.back}<span>${S.pane === "detail" && s ? s.title : "Sessions"}</span></button>` : html`<div class="brand">${G.logo}<span>Orchestrate</span></div>`}
       ${needing.length ? html`<button class="attention" title="Go to what needs you" onClick=${() => needYou(needing.find((s) => s.id === S.cur)?.id || needing[0].id)}><${SI} s="input" sm /><span class="n">${needing.length}</span><span class="long">${needing.length === 1 ? "session needs" : "sessions need"} you</span></button>` : null}
       <span class="spacer" />
+      <${UsageChip} />
       <${NetSwitch} />
       <button class="btn wide" onClick=${() => set({ overlay: { kind: "palette" } })}>Commands ${K("⌘", "K")}</button>
       <button class="btn mmore" title="Commands" onClick=${() => set({ overlay: { kind: "palette" } })}>${G.more}</button>
@@ -1477,5 +1538,6 @@ function App() {
     if (r) setTimeout(() => toast("Orchestrate updated"), 400);
   } catch (e) { fail(e); }
   loadConvos();
+  api.get("/api/usage").then((u) => set({ usage: u })).catch(() => {});
   setInterval(() => { paint(); loadConvos(); loadNet(); }, 30000);
 })();

@@ -173,6 +173,33 @@ server picks it up again, in or between turns; a Codex or Muse turn is followed 
 of a session is alive (found by the session id in its command line), orchestrate starts no other,
 and words for an agent it cannot reach wait until that agent ends; `x` stops it.
 
+**Context window.** Each Claude Code or Codex session shows how full its context window is: a bar in
+the list and, with the numbers, in the session panel, filled to the tokens the agent's next request sends
+(its last reply's input, cache and output) against the model's window. A tick marks where the agent
+auto-compacts, and the bar turns amber within 15% of it. Claude Code compacts 33k below its auto-compact
+window, which orchestrate reads the way Claude Code chooses it: `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then
+`modelSettings.MODEL.autoCompactWindow` and `autoCompactWindow` in the project's and your settings, then
+its per-model default; a window set with `/autocompact` inside a running session is not visible from
+outside it. Codex compacts at `model_auto_compact_token_limit` in its `config.toml`; without one the bar
+has no tick. A dotted tick marks where Claude Code's idle compaction starts (200k, or
+`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`; none with `"idleCompaction": false`): a conversation that large, left
+idle about 54 minutes, is compacted before its one-hour prompt cache expires, and the panel says when that
+happens. Right after a compaction the size is unknown until the next reply. The panel names the
+provider's own session id (click to copy; `claude --resume ID` opens a Claude Code session in a terminal), and
+a Claude Code session started here has **Compact now**: it sends Claude Code's own `/compact` to the agent
+between turns, resuming a stopped agent for it.
+
+**Usage.** The top bar shows how full each of your Claude account's usage limits is (the 5-hour window, the
+week, and any per-model limit Anthropic reports), asked once a minute from the endpoint Claude Code's own
+`/usage` uses, with Claude Code's sign-in on this computer (its credentials file, or the macOS keychain).
+`u` opens the split: each limit as a bar cut into the Claude Code sessions on this computer that spent it in
+its window, and a list of them with their estimated part of the limit and their share of this computer's
+use; the session panel names its own. Anthropic reports only how full a limit is, so the split is an
+estimate: every request in the transcripts (subagents count to their session, each request once) is weighed
+at API price ratios (output 5x, cache reads 0.1x, cache writes 1.25x or 2x for the one-hour cache; Opus and
+newer families 5x, Sonnet 3x, Haiku 1x), and a per-model limit counts that model's requests only. Use on
+claude.ai or other computers is in a limit's total but in no session.
+
 **Usage limits.** When the provider's usage limit stops a session's turn, the IDE shows it on the
 session (in the list, the header, and the session panel, with the provider's own notice) until the
 session replies again. Orchestrate reads this from the provider's transcript of the session (Claude
@@ -300,6 +327,7 @@ them, and `+N` for the rest. The right pane and Quick Look list them in the same
 | `e`, `Shift+E` | Archive the row with everything under it, or bring it back (open work asks for a second `e`); archive every finished row |
 | `a` | Go to the question that needs you (also the needs-you badges) |
 | `i` | Convos on this computer; in it `s` / `Shift+S` sync local sessions / everything, `r` check again |
+| `u` | Usage limits and each session's share of them |
 | `⌘K`, `?` | Command palette, all shortcuts |
 
 The server binds `127.0.0.1`. API calls need the per-server token (set as a

@@ -5,7 +5,7 @@ Claude Code keeps projects/*/SESSION.jsonl under its config dir; Codex keeps ses
 For limits the latest turn decides: a session stays interrupted until it replies again. A transcript is read again only
 when it changes, and how far its words were read is kept in heard.json, so a restarted server does not read gigabytes again.
 """
-import datetime as dt, functools, json, os, re, threading, time, zoneinfo
+import datetime as dt, functools, json, os, re, subprocess, sys, threading, time, urllib.request, zoneinfo
 from pathlib import Path
 from . import store
 
@@ -120,18 +120,20 @@ def release(provider):
     (tmp := path.with_suffix(".tmp")).write_text(json.dumps(dict(known, **{provider: dt.datetime.now(dt.timezone.utc).isoformat()})))
     tmp.replace(path)
 
-def limit(meta):
-    """This session's usage-limit interruption ({text, at, resets} with resets None when the notice names no time), or None.
-    A limit lifted early resets when it was lifted (minus the grace, so held words go out at once) and names that time."""
+def fresh(cache, meta, read):
+    """read(path) of this session's transcript, read again only once the transcript changes; None without one."""
     if not (path := transcript(meta)): return None
     try: mark = ((st := path.stat()).st_mtime_ns, st.st_size)
     except OSError: return None
-    if (hit := STATE.get(path)) and hit[0] == mark: value = hit[1]
-    else:
-        try: value = READ[meta["provider"]](path)
-        except (OSError, KeyError, TypeError, AttributeError): value = None
-        if value: value = dict(value, resets=value["resets"] and value["resets"].astimezone(dt.timezone.utc).isoformat())
-        STATE[path] = (mark, value)
+    if not (hit := cache.get(path)) or hit[0] != mark:
+        try: cache[path] = hit = (mark, read(path))
+        except (OSError, KeyError, TypeError, AttributeError, ValueError): cache[path] = hit = (mark, None)
+    return hit[1]
+
+def limit(meta):
+    """This session's usage-limit interruption ({text, at, resets} with resets None when the notice names no time), or None.
+    A limit lifted early resets when it was lifted (minus the grace, so held words go out at once) and names that time."""
+    value = fresh(STATE, meta, lambda path: (v := READ[meta["provider"]](path)) and dict(v, resets=v["resets"] and v["resets"].astimezone(dt.timezone.utc).isoformat()))
     if value and (lifted := released(meta["provider"])) and lifted > stamp(value["at"]): return dict(value, resets=(lifted-dt.timedelta(seconds=GRACE)).isoformat(), released=lifted.isoformat())
     return value
 
@@ -193,3 +195,155 @@ def arrived(meta):
 def enqueued(meta):
     """When a Claude Code agent last took a message from its stdin into its queue, as its transcript logs it; None before any."""
     return None if arrived(meta) is None else SEEN.get(transcript(meta), (0, 0, None))[2]
+
+# Claude Code auto-compacts this far below its auto-compact window: room for the reply (20k) and a margin (13k). Measured
+# against its own compactions: a 400k window compacts once a reply leaves the context past 367k.
+BUFFER = 33_000
+IDLE = 54  # minutes a conversation sits idle before Claude Code compacts it, ahead of its one-hour prompt cache expiring
+# models with a 200k window; every later one (and any id Claude Code does not know) has 1M
+NARROW = re.compile(r"claude-(?:3|(?:opus|sonnet|haiku)-4(?:-[0-6])?(?:-\d{8})?$)")
+
+def size(value):
+    """A token count as settings write it: 400000, "400k", "1M"; None for anything else."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kKmM]?)\s*", str(value)) if value is not None else None
+    return m and int(float(m[1])*{"": 1, "k": 1e3, "m": 1e6}[m[2].lower()])
+
+def read_json(path):
+    try: return json.loads(Path(path).read_text())
+    except (OSError, ValueError): return {}
+
+@functools.lru_cache(maxsize=4)
+def account_windows(path, mtime):
+    """The auto-compact window Claude Code picks per model when the user set none, as its cached account flags carry it."""
+    return read_json(path).get("cachedGrowthBookFeatures", {}).get("tengu_glimmering_blanket", {}).get("windows", {})
+
+def claude_settings(cwd):
+    """Claude Code's settings for a session as layers, nearest first (project local, project, user), and its environments."""
+    conf = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()
+    layers = [read_json(p) for p in (Path(cwd)/".claude"/"settings.local.json", Path(cwd)/".claude"/"settings.json", conf/"settings.json")]
+    return conf, layers, [os.environ, *(l.get("env") or {} for l in layers)]
+
+def compact_window(model, cwd):
+    """Claude Code's auto-compact window for a model, as the session's settings choose it (the environment first, then
+    project over user settings, a per-model choice over a general one), else its per-model default; None with auto-compact
+    off. A window set inside a running session with /autocompact is not visible from outside it."""
+    conf, layers, env = claude_settings(cwd)
+    if any(e.get("DISABLE_AUTO_COMPACT") not in (None, "", "0", "false") for e in env) or any(l.get("autoCompactEnabled") is False for l in layers): return None
+    flags = conf/".claude.json" if "CLAUDE_CONFIG_DIR" in os.environ else Path.home()/".claude.json"
+    try: defaults = account_windows(flags, flags.stat().st_mtime_ns)
+    except OSError: defaults = {}
+    return next((n for v in [*(e.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW") for e in env), *((l.get("modelSettings") or {}).get(model, {}).get("autoCompactWindow") for l in layers), *(l.get("autoCompactWindow") for l in layers), defaults.get(model)] if (n := size(v))), None)
+
+def idle_minimum(cwd):
+    """From how many tokens Claude Code compacts a conversation left idle (about IDLE minutes, before its one-hour prompt
+    cache expires): 200k unless CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS says otherwise; None with idleCompaction off."""
+    _, layers, env = claude_settings(cwd)
+    if any(l.get("idleCompaction") is False for l in layers): return None
+    return next((n for e in env if (n := size(e.get("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS")))), 200_000)
+
+def claude_context(path, cwd):
+    """Tokens in context after the last reply (what the next request sends), the model's window, where it auto-compacts, and
+    from how many tokens it compacts once left idle for idle_after seconds after that reply (at). Right after a compaction the
+    size is unknown until the next reply."""
+    lines = tail(path, 1 << 20)
+    for i in range(len(lines)-1, -1, -1):
+        if b'"usage"' in (line := lines[i]) and (e := entry(line)) and e.get("type") == "assistant" and not e.get("isSidechain") and (m := e["message"]).get("model", "<synthetic>") != "<synthetic>":
+            u, model = m["usage"], m["model"]
+            window = 1_000_000 if "[1m]" in model or not NARROW.match(model) else 200_000
+            compacted = any(b'"compact_boundary"' in l and (b := entry(l)) and b.get("subtype") == "compact_boundary" for l in lines[i+1:])
+            return dict(used=None if compacted else u["input_tokens"]+u.get("cache_read_input_tokens", 0)+u.get("cache_creation_input_tokens", 0)+u["output_tokens"],
+                        window=window, compacts=(w := compact_window(model.removesuffix("[1m]"), cwd)) and min(w, window)-BUFFER,
+                        idle=idle_minimum(cwd), idle_after=IDLE*60, at=e["timestamp"])
+    return None
+
+def codex_context(path, cwd):
+    """Codex reports its context with every turn; it compacts where config.toml's model_auto_compact_token_limit says."""
+    import tomllib
+    for line in reversed(tail(path)):
+        if b'"token_count"' in line and (e := entry(line)) and e.get("type") == "event_msg" and (p := e["payload"])["type"] == "token_count" and (info := p.get("info")):
+            try: conf = tomllib.loads((Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser()/"config.toml").read_text())
+            except (OSError, ValueError): conf = {}
+            return dict(used=info["last_token_usage"]["total_tokens"], window=info["model_context_window"], compacts=size(conf.get("model_auto_compact_token_limit")))
+    return None
+
+CONTEXT, CONTEXTS = {}, {"claude-code": claude_context, "codex": codex_context}
+
+def context(meta):
+    """How full this session's context window is: {used, window, compacts} in tokens (used None right after a compaction,
+    compacts None when auto-compaction is off or unknown), for Claude Code also {idle, idle_after, at} (idle None when idle
+    compaction is off), or None when its transcript does not say."""
+    return fresh(CONTEXT, meta, lambda path: CONTEXTS[meta["provider"]](path, meta["cwd"])) if meta["provider"] in CONTEXTS else None
+
+# ---------------------------------------------------------------- usage limits, and what each session spent of them
+# Anthropic reports how full each usage limit of the account is (the request Claude Code's /usage makes), never who filled it.
+# Every request in a Claude Code transcript is weighed at Anthropic's price ratios, in input tokens of the cheapest family:
+# output 5x, cache reads 0.1x, cache writes 1.25x (5 minutes) or 2x (an hour); Opus (and any newer family) 5x, Sonnet 3x,
+# Haiku 1x. How limits count is not published, so the weights only split a limit's real percentage between this computer's
+# sessions; use on claude.ai or other computers is in the percentage and in no session.
+FAMILY = dict(sonnet=3, haiku=1)
+SPAN = dict(session=5*3600, daily=86400, weekly=7*86400)  # a limit's window by its group, ending at its reset
+LIMITS, SPENT, USAGE, SCAN = dict(at=0, busy=False, limits=None, error=None), {}, {}, threading.Lock()
+
+def weight(model, u):
+    hour, write = (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens", 0), u.get("cache_creation_input_tokens", 0)
+    return next((w for k, w in FAMILY.items() if k in model), 5)*(u.get("input_tokens", 0)+5*u.get("output_tokens", 0)+u.get("cache_read_input_tokens", 0)/10+2*hour+1.25*(write-hour))
+
+def login():
+    """Claude Code's own sign-in: its credentials file, or on macOS its keychain item."""
+    try: return json.loads((Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()/".credentials.json").read_text())["claudeAiOauth"]["accessToken"]
+    except (OSError, ValueError, KeyError): pass
+    if sys.platform != "darwin": return None
+    try: return json.loads(subprocess.run(["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"], capture_output=True, text=True, timeout=10).stdout)["claudeAiOauth"]["accessToken"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError): return None
+
+def fetch_limits():
+    try:
+        if not (token := login()): raise ValueError("Not signed in to Claude Code on this computer")
+        req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={"Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20", "User-Agent": "convos-orchestrate"})
+        data = json.load(urllib.request.urlopen(req, timeout=20))
+        rows = data.get("limits") or [dict(kind=k, group=g, percent=v["utilization"], resets_at=v["resets_at"]) for k, g, f in (("session", "session", "five_hour"), ("weekly_all", "weekly", "seven_day")) if (v := data.get(f))]
+        LIMITS.update(limits=[dict(kind=r["kind"], group=r["group"], scope=r.get("scope"), percent=r.get("percent_precise", r["percent"]), resets=r["resets_at"]) for r in rows], error=None)
+    except (OSError, ValueError, KeyError, TypeError) as error: LIMITS.update(error=str(error))
+    finally: LIMITS.update(at=time.time(), busy=False)
+
+def spent(path, since):
+    """Each request in a Claude Code transcript since a time: {request id: (unix time, model, weight)}, read on from where the
+    last read ended, and the session's folder."""
+    offset, cwd, seen = SPENT.get(path, (0, None, {}))
+    if (size := path.stat().st_size) < offset: offset, cwd, seen = 0, None, {}
+    with path.open("rb") as f:
+        f.seek(offset)
+        data = f.read(size-offset)
+    end = data.rfind(b"\n")+1  # a line still being written is read with the rest next time
+    for line in data[:end].splitlines():
+        if b'"usage"' in line and (e := entry(line)) and e.get("type") == "assistant" and (m := e.get("message") or {}).get("model", "<synthetic>") != "<synthetic>" and m.get("usage"):
+            seen[e.get("requestId") or m.get("id")], cwd = (stamp(e["timestamp"]).timestamp(), m["model"], weight(m["model"], m["usage"])), cwd or e.get("cwd")
+    SPENT[path] = (offset+end, cwd, {k: v for k, v in seen.items() if v[0] >= since})
+    return SPENT[path]
+
+def usage():
+    """The account's usage limits as Anthropic reports them (asked at most once a minute, off this thread), each with what every
+    Claude Code session on this computer spent of it: {limits: [{kind, group, scope, percent, resets, sessions: [{session,
+    cwd, share, points}]}], error}. A session's points are its weighted share of this computer's requests in the limit's window
+    (that model family's alone for a per-model limit) times the limit's percentage; subagents count to their session."""
+    if time.time()-LIMITS["at"] > 60 and not LIMITS["busy"]:
+        LIMITS["busy"] = True
+        threading.Thread(target=fetch_limits, daemon=True, name="orchestrate-usage").start()
+    with SCAN:
+        if USAGE.get("key") == (LIMITS["at"], int(time.time()/5)): return USAGE["value"]
+        windows = [(l, dt.datetime.fromisoformat(l["resets"]).timestamp()-SPAN[l["group"]] if l["resets"] and l["group"] in SPAN else None) for l in LIMITS["limits"] or []]
+        since, root = min([s for _, s in windows if s] or [time.time()]), Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()/"projects"
+        def mtime(p):
+            try: return p.stat().st_mtime
+            except OSError: return 0
+        files = [(p, spent(p, since)) for p in [*root.glob("*/*.jsonl"), *root.glob("*/*/subagents/*.jsonl")] if mtime(p) >= since]
+        def split(l, start):
+            fam = next((k for k in (*FAMILY, "opus", "fable") if k in str(l["scope"] or "").lower()), None)
+            per = {}
+            for p, (_, cwd, reqs) in files:
+                sid = p.parent.parent.name if p.parent.name == "subagents" else p.stem
+                per[sid] = (per.get(sid, (0, None))[0]+sum(w for t, model, w in reqs.values() if t >= start and (not fam or fam in model)), per.get(sid, (0, None))[1] or cwd)
+            total = sum(w for w, _ in per.values())
+            return sorted([dict(session=sid, cwd=cwd, share=round(w/total, 4), points=round(w/total*l["percent"], 1)) for sid, (w, cwd) in per.items() if w], key=lambda x: -x["share"])
+        USAGE.update(key=(LIMITS["at"], int(time.time()/5)), value=dict(error=LIMITS["error"], limits=[dict(l, sessions=split(l, start) if start else []) for l, start in windows]))
+        return USAGE["value"]

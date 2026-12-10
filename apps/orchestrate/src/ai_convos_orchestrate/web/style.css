@@ -56,6 +56,32 @@ kbd + kbd { margin-left: 2px; }
 .foot .fright { margin-left: auto; display: flex; align-items: center; gap: 14px; }
 .foot .conn { display: flex; align-items: center; gap: 6px; }
 /* Convos on this computer: a quiet chip that turns amber or red only when something needs attention */
+.uchip { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 12px; padding: 4px 6px 4px 10px; border-radius: 99px; border: 1px solid var(--line); color: var(--dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.uchip:hover { border-color: var(--line2); color: var(--text); }
+.uchip .ul { display: inline-flex; align-items: center; gap: 6px; }
+.uchip b { font-weight: 600; color: var(--faint); }
+.ubar { position: relative; width: 44px; height: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.ubar span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--accent); }
+.ubar span.near { background: var(--input); }
+.susage { all: unset; cursor: pointer; display: block; margin-top: 6px; color: var(--faint); font-size: 12px; }
+.susage:hover { color: var(--dim); }
+.ulimit { margin: 4px 0 18px; }
+.uhead { display: flex; align-items: baseline; gap: 10px; color: var(--dim); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.uhead b { color: var(--text); font-size: 14px; }
+.uhead .grow { flex: 1; }
+.useg { display: flex; gap: 2px; height: 10px; margin: 8px 0 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.useg .seg { flex: none; min-width: 2px; background: var(--faint); }
+.useg .seg.orch { background: var(--dim); cursor: pointer; }
+.useg .seg.me { background: var(--accent); }
+.useg .seg:hover { filter: brightness(1.25); }
+.urow { display: flex; gap: 12px; align-items: baseline; padding: 3px 0; color: var(--dim); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.urow .ell { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.urow .n { color: var(--text); min-width: 4.5em; text-align: right; }
+.urow .sh { color: var(--faint); min-width: 3em; text-align: right; }
+.urow.me .ell { color: var(--accent); }
+.urow.link { cursor: pointer; }
+.urow.link:hover .ell { color: var(--text); }
+.urow.more { color: var(--faint); }
 .cchip { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--faint); font-size: 11.5px; }
 .cchip:hover { color: var(--dim); border-color: var(--line2); }
 .cchip b { font-weight: 600; color: var(--dim); }
@@ -127,6 +153,20 @@ span.si > svg, span.si > span, span.si > span > svg { position: absolute; inset:
 .progress { display: flex; height: 4px; border-radius: 4px; overflow: hidden; background: var(--line); gap: 1px; }
 .progress span { display: block; height: 100%; transition: flex-grow .6s var(--ease); }
 .progress.big { height: 6px; }
+.ctx { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.ctxbar { position: relative; flex: 1; height: 4px; border-radius: 4px; background: var(--line); }
+.ctxbar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--accent); transition: width .6s var(--ease); }
+.ctxbar .fill.near { background: var(--input); }
+.ctxbar .mark.idle { width: 0; margin-left: -1px; border-left: 2px dotted var(--dim); background: none; box-shadow: none; }
+.ctxbar .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 1px var(--panel); }
+.ctx .ctxn { color: var(--faint); font-size: 10.5px; white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 4.5em; text-align: right; }
+.ctx.big .ctxn { min-width: 0; text-align: left; }
+.ctx.big { margin-top: 12px; flex-direction: column; align-items: stretch; gap: 6px; }
+.ctx.big .ctxbar { flex: none; height: 6px; }
+.ctx.big .ctxn { font-size: 12px; white-space: normal; }
+.ctxbtns { margin-top: 8px; }
+.sidcopy { border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: copy; }
+.sidcopy:hover code { color: var(--text); }
 .b-done { background: var(--done); } .b-working { background: var(--working); } .b-input { background: var(--input); } .b-blocked { background: var(--blocked); }
 .b-failed { background: var(--failed); } .b-planned { background: color-mix(in srgb, var(--planned) 55%, transparent); } .b-skipped { background: var(--skipped); }
 
