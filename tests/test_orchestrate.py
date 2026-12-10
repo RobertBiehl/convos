@@ -345,3 +345,21 @@ def test_context_fill_and_auto_compact_point(tmp_path, monkeypatch):
     (tmp_path / "config.toml").write_text("model_auto_compact_token_limit = 220000\n")
     paths["codex"].write_text(json.dumps(dict(type="event_msg", payload=dict(type="token_count", info=dict(last_token_usage=dict(total_tokens=90000), model_context_window=258400)))) + "\n")
     assert transcripts.context(dict(provider="codex", provider_session="y", cwd=str(cwd))) == dict(used=90000, window=258400, compacts=220000)
+
+
+def test_compact_now_sends_claude_codes_own_slash_command_between_turns(tmp_path):
+    """Compact now: /compact on a Claude Code agent's stdin as its own user message, refused mid-turn and for other agents."""
+    import pytest
+    sid = "oabcdef0c0de"
+    meta = dict(id=sid, title="T", provider="claude-code", provider_session="55555555-6666-7777-8888-99999999c0de", model="claude-opus-5-5", effort=None, permission="default", cwd=str(tmp_path), origin="gui", parent=None, skills=["orchestrate"])
+    store.emit(sid, "open", "user", "hello", session=meta)
+    q, live = queue.SimpleQueue(), type("P", (), {"poll": lambda self: None, "wait": lambda self: 0})()
+    runtime.PROCS[sid] = p = dict(pid=99999, proc=live, busy=True, stdin=object(), outbox=q, given={}, provider="claude-code")
+    try:
+        with pytest.raises(runtime.Busy): runtime.compact(sid)
+        p["busy"] = False
+        runtime.compact(sid)
+        assert json.loads(q.get_nowait().decode()) == {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "/compact"}]}} and p["busy"] is True
+    finally: runtime.PROCS.pop(sid, None)
+    store.emit(sid, "meta", "orchestrate", changes=dict(provider="codex"))
+    with pytest.raises(ValueError, match="Claude Code"): runtime.compact(sid)

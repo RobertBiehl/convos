@@ -184,7 +184,10 @@ outside it. Codex compacts at `model_auto_compact_token_limit` in its `config.to
 has no tick. A dotted tick marks where Claude Code's idle compaction starts (200k, or
 `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`; none with `"idleCompaction": false`): a conversation that large, left
 idle about 54 minutes, is compacted before its one-hour prompt cache expires, and the panel says when that
-happens. Right after a compaction the size is unknown until the next reply.
+happens. Right after a compaction the size is unknown until the next reply. The panel names the
+provider's own session id (click to copy; `claude --resume ID` opens a Claude Code session in a terminal), and
+a Claude Code session started here has **Compact now**: it sends Claude Code's own `/compact` to the agent
+between turns, resuming a stopped agent for it.
 
 **Usage limits.** When the provider's usage limit stops a session's turn, the IDE shows it on the
 session (in the list, the header, and the session panel, with the provider's own notice) until the

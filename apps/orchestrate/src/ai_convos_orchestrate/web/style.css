@@ -138,6 +138,9 @@ span.si > svg, span.si > span, span.si > span > svg { position: absolute; inset:
 .ctx.big { margin-top: 12px; flex-direction: column; align-items: stretch; gap: 6px; }
 .ctx.big .ctxbar { flex: none; height: 6px; }
 .ctx.big .ctxn { font-size: 12px; white-space: normal; }
+.ctxbtns { margin-top: 8px; }
+.sidcopy { border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: copy; }
+.sidcopy:hover code { color: var(--text); }
 .b-done { background: var(--done); } .b-working { background: var(--working); } .b-input { background: var(--input); } .b-blocked { background: var(--blocked); }
 .b-failed { background: var(--failed); } .b-planned { background: color-mix(in srgb, var(--planned) 55%, transparent); } .b-skipped { background: var(--skipped); }
 

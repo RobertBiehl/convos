@@ -757,9 +757,11 @@ function SessionInfo({ s, d }) {
       ${newer(s) ? html`<span class="m upd">${provName(s.provider)} ${s.agent.installed} is installed: restart to update</span>` : null}
       <span class="m"><code>${home(s.cwd)}</code></span>
       <span class="m"><code>${s.id}</code></span>
+      ${s.provider_session ? html`<button class="m sidcopy" title=${`${provName(s.provider)}'s own session id${s.provider === "claude-code" ? ` (claude --resume ${s.provider_session})` : ""}: click to copy`} onClick=${() => copyText(s.provider_session)}>${provName(s.provider)} <code>${s.provider_session}</code></button>` : null}
       ${d.runtime?.cost ? html`<span class="m">$${d.runtime.cost.toFixed(2)}</span>` : null}
     </div>
     <${ContextBar} c=${s.context} busy=${s.busy} big />
+    ${s.origin === "gui" && s.provider === "claude-code" && !s.closed && s.context ? html`<div class="btns ctxbtns"><button class="abtn" disabled=${s.busy} title=${s.busy ? "A turn is running; compact once it ends" : "Run Claude Code's /compact now: the conversation is summarized and continues from the summary"} onClick=${() => act({ kind: "compact" }, "Compacting…")}>Compact now</button></div>` : null}
     ${s.origin === "gui" && S.meta.providers?.[s.provider] ? html`<${Tuning} s=${s} /><${Permissions} s=${s} />` : null}
     ${s.unheard?.length ? html`<div class="limitline">${G.clock}<div>${DEAF(s)} A turn it may still run stops.<div class="btns resetbtn"><button class="abtn primary" onClick=${restartSession}>Restart and resend</button></div></div></div>`
       : s.switching?.startsWith("restarting") ? html`<div class="permask"><div>Restarts on its conversation once its current turn ends${s.switching === "restarting at prompt" ? ", or at its next permission prompt" : ""}.</div></div>` : null}
