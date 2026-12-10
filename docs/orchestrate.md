@@ -189,6 +189,17 @@ provider's own session id (click to copy; `claude --resume ID` opens a Claude Co
 a Claude Code session started here has **Compact now**: it sends Claude Code's own `/compact` to the agent
 between turns, resuming a stopped agent for it.
 
+**Usage.** The top bar shows how full each of your Claude account's usage limits is (the 5-hour window, the
+week, and any per-model limit Anthropic reports), asked once a minute from the endpoint Claude Code's own
+`/usage` uses, with Claude Code's sign-in on this computer (its credentials file, or the macOS keychain).
+`u` opens the split: each limit as a bar cut into the Claude Code sessions on this computer that spent it in
+its window, and a list of them with their estimated part of the limit and their share of this computer's
+use; the session panel names its own. Anthropic reports only how full a limit is, so the split is an
+estimate: every request in the transcripts (subagents count to their session, each request once) is weighed
+at API price ratios (output 5x, cache reads 0.1x, cache writes 1.25x or 2x for the one-hour cache; Opus and
+newer families 5x, Sonnet 3x, Haiku 1x), and a per-model limit counts that model's requests only. Use on
+claude.ai or other computers is in a limit's total but in no session.
+
 **Usage limits.** When the provider's usage limit stops a session's turn, the IDE shows it on the
 session (in the list, the header, and the session panel, with the provider's own notice) until the
 session replies again. Orchestrate reads this from the provider's transcript of the session (Claude
@@ -316,6 +327,7 @@ them, and `+N` for the rest. The right pane and Quick Look list them in the same
 | `e`, `Shift+E` | Archive the row with everything under it, or bring it back (open work asks for a second `e`); archive every finished row |
 | `a` | Go to the question that needs you (also the needs-you badges) |
 | `i` | Convos on this computer; in it `s` / `Shift+S` sync local sessions / everything, `r` check again |
+| `u` | Usage limits and each session's share of them |
 | `⌘K`, `?` | Command palette, all shortcuts |
 
 The server binds `127.0.0.1`. API calls need the per-server token (set as a

@@ -331,6 +331,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/convos": return self.send(200, overview.overview(query.get("fresh") == "1"))
         if path == "/api/codex/resets": return self.send(200, runtime.codex_resets())
         if path == "/api/network": return self.send(200, network(not self.lan))
+        if path == "/api/usage": return self.send(200, transcripts.usage())
         if path == "/api/stream": return self.stream()
         self.send(404, {"error": "not found"})
 
@@ -345,12 +346,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally: SERVER["live"][who] -= 1
 
     def events(self):
-        seen, metas, beat, current, tick = {}, {}, time.monotonic(), None, 0
+        seen, metas, beat, current, tick, spend = {}, {}, time.monotonic(), None, 0, None
         while True:
             events = []
             # a device's stream ends once the user disconnects it or turns the LAN off
             if tick % 4 == 0 and self.lan and not self.trusted(): return setattr(self, "close_connection", True)
             if tick % 4 == 0 and (v := version()) != current: (events.append(("version", v)), current := v)
+            # the account's usage limits and each session's share of them, every 5s once they change (every second until they first arrive)
+            if tick % (20 if spend and spend["limits"] else 4) == 0 and (u := transcripts.usage()) != spend: (events.append(("usage", u)), spend := u)
             tick += 1
             for sid in store.session_ids():
                 try: mtime = (store.sdir(sid)/"view.json").stat().st_mtime_ns
