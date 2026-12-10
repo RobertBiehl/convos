@@ -316,3 +316,50 @@ def test_lan_address_is_private_or_none():
     import ipaddress
     ip = server.lan_address()
     assert ip is None or (ipaddress.ip_address(ip).is_private and not ipaddress.ip_address(ip).is_loopback)
+
+
+def test_context_fill_and_auto_compact_point(tmp_path, monkeypatch):
+    """The context bar: tokens after the last main-chain reply against the model's window, the tick where Claude Code
+    auto-compacts (settings over account defaults, gone when auto-compact is off) and from where it compacts when left idle,
+    unknown right after a compaction; Codex too."""
+    conf, cwd = tmp_path / "conf", tmp_path / "proj"
+    (conf).mkdir(); (cwd / ".claude").mkdir(parents=True)
+    (conf / ".claude.json").write_text(json.dumps({"cachedGrowthBookFeatures": {"tengu_glimmering_blanket": {"windows": {"claude-opus-5-5": 400000}}}}))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(conf))
+    for k in ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "DISABLE_AUTO_COMPACT"): monkeypatch.delenv(k, raising=False)
+    reply = lambda model, n, side=False: dict(type="assistant", isSidechain=side, timestamp="2026-12-10T07:00:00Z", message=dict(model=model, content=[], usage=dict(input_tokens=2, cache_read_input_tokens=n, cache_creation_input_tokens=1000, output_tokens=98)))
+    path = tmp_path / "t.jsonl"
+    write = lambda *es: path.write_text("".join(json.dumps(e) + "\n" for e in es))
+    paths = {"claude-code": path, "codex": tmp_path / "rollout.jsonl"}
+    monkeypatch.setattr(transcripts, "transcript", lambda meta: paths[meta["provider"]])
+    meta = dict(provider="claude-code", provider_session="x", cwd=str(cwd))
+    write(reply("claude-opus-5-5", 120000), reply("claude-haiku-5-5", 5, side=True))
+    assert transcripts.context(meta) == dict(used=121100, window=1_000_000, compacts=367000, idle=200_000, idle_after=3240, at="2026-12-10T07:00:00Z")
+    (cwd / ".claude" / "settings.json").write_text(json.dumps({"modelSettings": {"claude-sonnet-4-5": {"autoCompactWindow": "150k"}}, "env": {"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "120k"}}))
+    write(reply("claude-sonnet-4-5", 50000), dict(type="system", subtype="compact_boundary"))
+    assert transcripts.context(meta) | dict(at=None) == dict(used=None, window=200_000, compacts=117000, idle=120_000, idle_after=3240, at=None)
+    (conf / "settings.json").write_text(json.dumps({"autoCompactEnabled": False, "idleCompaction": False}))
+    write(reply("claude-sonnet-4-5", 50000), dict(type="user", message=dict(content='"subtype":"compact_boundary" quoted')))
+    assert transcripts.context(meta) | dict(at=None) == dict(used=51100, window=200_000, compacts=None, idle=None, idle_after=3240, at=None)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("model_auto_compact_token_limit = 220000\n")
+    paths["codex"].write_text(json.dumps(dict(type="event_msg", payload=dict(type="token_count", info=dict(last_token_usage=dict(total_tokens=90000), model_context_window=258400)))) + "\n")
+    assert transcripts.context(dict(provider="codex", provider_session="y", cwd=str(cwd))) == dict(used=90000, window=258400, compacts=220000)
+
+
+def test_compact_now_sends_claude_codes_own_slash_command_between_turns(tmp_path):
+    """Compact now: /compact on a Claude Code agent's stdin as its own user message, refused mid-turn and for other agents."""
+    import pytest
+    sid = "oabcdef0c0de"
+    meta = dict(id=sid, title="T", provider="claude-code", provider_session="55555555-6666-7777-8888-99999999c0de", model="claude-opus-5-5", effort=None, permission="default", cwd=str(tmp_path), origin="gui", parent=None, skills=["orchestrate"])
+    store.emit(sid, "open", "user", "hello", session=meta)
+    q, live = queue.SimpleQueue(), type("P", (), {"poll": lambda self: None, "wait": lambda self: 0})()
+    runtime.PROCS[sid] = p = dict(pid=99999, proc=live, busy=True, stdin=object(), outbox=q, given={}, provider="claude-code")
+    try:
+        with pytest.raises(runtime.Busy): runtime.compact(sid)
+        p["busy"] = False
+        runtime.compact(sid)
+        assert json.loads(q.get_nowait().decode()) == {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "/compact"}]}} and p["busy"] is True
+    finally: runtime.PROCS.pop(sid, None)
+    store.emit(sid, "meta", "orchestrate", changes=dict(provider="codex"))
+    with pytest.raises(ValueError, match="Claude Code"): runtime.compact(sid)

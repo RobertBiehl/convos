@@ -173,6 +173,22 @@ server picks it up again, in or between turns; a Codex or Muse turn is followed 
 of a session is alive (found by the session id in its command line), orchestrate starts no other,
 and words for an agent it cannot reach wait until that agent ends; `x` stops it.
 
+**Context window.** Each Claude Code or Codex session shows how full its context window is: a bar in
+the list and, with the numbers, in the session panel, filled to the tokens the agent's next request sends
+(its last reply's input, cache and output) against the model's window. A tick marks where the agent
+auto-compacts, and the bar turns amber within 15% of it. Claude Code compacts 33k below its auto-compact
+window, which orchestrate reads the way Claude Code chooses it: `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then
+`modelSettings.MODEL.autoCompactWindow` and `autoCompactWindow` in the project's and your settings, then
+its per-model default; a window set with `/autocompact` inside a running session is not visible from
+outside it. Codex compacts at `model_auto_compact_token_limit` in its `config.toml`; without one the bar
+has no tick. A dotted tick marks where Claude Code's idle compaction starts (200k, or
+`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`; none with `"idleCompaction": false`): a conversation that large, left
+idle about 54 minutes, is compacted before its one-hour prompt cache expires, and the panel says when that
+happens. Right after a compaction the size is unknown until the next reply. The panel names the
+provider's own session id (click to copy; `claude --resume ID` opens a Claude Code session in a terminal), and
+a Claude Code session started here has **Compact now**: it sends Claude Code's own `/compact` to the agent
+between turns, resuming a stopped agent for it.
+
 **Usage limits.** When the provider's usage limit stops a session's turn, the IDE shows it on the
 session (in the list, the header, and the session panel, with the provider's own notice) until the
 session replies again. Orchestrate reads this from the provider's transcript of the session (Claude
