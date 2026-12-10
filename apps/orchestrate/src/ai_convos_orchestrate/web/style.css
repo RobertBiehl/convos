@@ -127,6 +127,16 @@ span.si > svg, span.si > span, span.si > span > svg { position: absolute; inset:
 .progress { display: flex; height: 4px; border-radius: 4px; overflow: hidden; background: var(--line); gap: 1px; }
 .progress span { display: block; height: 100%; transition: flex-grow .6s var(--ease); }
 .progress.big { height: 6px; }
+.ctx { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.ctxbar { position: relative; flex: 1; height: 4px; border-radius: 4px; background: var(--line); }
+.ctxbar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--accent); transition: width .6s var(--ease); }
+.ctxbar .fill.near { background: var(--input); }
+.ctxbar .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 1px var(--panel); }
+.ctx .ctxn { color: var(--faint); font-size: 10.5px; white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 4.5em; text-align: right; }
+.ctx.big .ctxn { min-width: 0; text-align: left; }
+.ctx.big { margin-top: 12px; flex-direction: column; align-items: stretch; gap: 6px; }
+.ctx.big .ctxbar { flex: none; height: 6px; }
+.ctx.big .ctxn { font-size: 12px; white-space: normal; }
 .b-done { background: var(--done); } .b-working { background: var(--working); } .b-input { background: var(--input); } .b-blocked { background: var(--blocked); }
 .b-failed { background: var(--failed); } .b-planned { background: color-mix(in srgb, var(--planned) 55%, transparent); } .b-skipped { background: var(--skipped); }
 

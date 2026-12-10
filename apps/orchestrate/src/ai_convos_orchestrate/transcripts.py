@@ -120,18 +120,20 @@ def release(provider):
     (tmp := path.with_suffix(".tmp")).write_text(json.dumps(dict(known, **{provider: dt.datetime.now(dt.timezone.utc).isoformat()})))
     tmp.replace(path)
 
-def limit(meta):
-    """This session's usage-limit interruption ({text, at, resets} with resets None when the notice names no time), or None.
-    A limit lifted early resets when it was lifted (minus the grace, so held words go out at once) and names that time."""
+def fresh(cache, meta, read):
+    """read(path) of this session's transcript, read again only once the transcript changes; None without one."""
     if not (path := transcript(meta)): return None
     try: mark = ((st := path.stat()).st_mtime_ns, st.st_size)
     except OSError: return None
-    if (hit := STATE.get(path)) and hit[0] == mark: value = hit[1]
-    else:
-        try: value = READ[meta["provider"]](path)
-        except (OSError, KeyError, TypeError, AttributeError): value = None
-        if value: value = dict(value, resets=value["resets"] and value["resets"].astimezone(dt.timezone.utc).isoformat())
-        STATE[path] = (mark, value)
+    if not (hit := cache.get(path)) or hit[0] != mark:
+        try: cache[path] = hit = (mark, read(path))
+        except (OSError, KeyError, TypeError, AttributeError, ValueError): cache[path] = hit = (mark, None)
+    return hit[1]
+
+def limit(meta):
+    """This session's usage-limit interruption ({text, at, resets} with resets None when the notice names no time), or None.
+    A limit lifted early resets when it was lifted (minus the grace, so held words go out at once) and names that time."""
+    value = fresh(STATE, meta, lambda path: (v := READ[meta["provider"]](path)) and dict(v, resets=v["resets"] and v["resets"].astimezone(dt.timezone.utc).isoformat()))
     if value and (lifted := released(meta["provider"])) and lifted > stamp(value["at"]): return dict(value, resets=(lifted-dt.timedelta(seconds=GRACE)).isoformat(), released=lifted.isoformat())
     return value
 
@@ -193,3 +195,66 @@ def arrived(meta):
 def enqueued(meta):
     """When a Claude Code agent last took a message from its stdin into its queue, as its transcript logs it; None before any."""
     return None if arrived(meta) is None else SEEN.get(transcript(meta), (0, 0, None))[2]
+
+# Claude Code auto-compacts this far below its auto-compact window: room for the reply (20k) and a margin (13k). Measured
+# against its own compactions: a 400k window compacts once a reply leaves the context past 367k.
+BUFFER = 33_000
+# models with a 200k window; every later one (and any id Claude Code does not know) has 1M
+NARROW = re.compile(r"claude-(?:3|(?:opus|sonnet|haiku)-4(?:-[0-6])?(?:-\d{8})?$)")
+
+def size(value):
+    """A token count as settings write it: 400000, "400k", "1M"; None for anything else."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kKmM]?)\s*", str(value)) if value is not None else None
+    return m and int(float(m[1])*{"": 1, "k": 1e3, "m": 1e6}[m[2].lower()])
+
+def read_json(path):
+    try: return json.loads(Path(path).read_text())
+    except (OSError, ValueError): return {}
+
+@functools.lru_cache(maxsize=4)
+def account_windows(path, mtime):
+    """The auto-compact window Claude Code picks per model when the user set none, as its cached account flags carry it."""
+    return read_json(path).get("cachedGrowthBookFeatures", {}).get("tengu_glimmering_blanket", {}).get("windows", {})
+
+def compact_window(model, cwd):
+    """Claude Code's auto-compact window for a model, as the session's settings choose it (the environment first, then
+    project over user settings, a per-model choice over a general one), else its per-model default; None with auto-compact
+    off. A window set inside a running session with /autocompact is not visible from outside it."""
+    conf = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()
+    layers = [read_json(p) for p in (Path(cwd)/".claude"/"settings.local.json", Path(cwd)/".claude"/"settings.json", conf/"settings.json")]
+    env = [os.environ, *(l.get("env") or {} for l in layers)]
+    if any(e.get("DISABLE_AUTO_COMPACT") not in (None, "", "0", "false") for e in env) or any(l.get("autoCompactEnabled") is False for l in layers): return None
+    flags = conf/".claude.json" if "CLAUDE_CONFIG_DIR" in os.environ else Path.home()/".claude.json"
+    try: defaults = account_windows(flags, flags.stat().st_mtime_ns)
+    except OSError: defaults = {}
+    return next((n for v in [*(e.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW") for e in env), *((l.get("modelSettings") or {}).get(model, {}).get("autoCompactWindow") for l in layers), *(l.get("autoCompactWindow") for l in layers), defaults.get(model)] if (n := size(v))), None)
+
+def claude_context(path, cwd):
+    """Tokens in context after the last reply (what the next request sends), the model's window and where it auto-compacts.
+    Right after a compaction the size is unknown until the next reply."""
+    lines = tail(path, 1 << 20)
+    for i in range(len(lines)-1, -1, -1):
+        if b'"usage"' in (line := lines[i]) and (e := entry(line)) and e.get("type") == "assistant" and not e.get("isSidechain") and (m := e["message"]).get("model", "<synthetic>") != "<synthetic>":
+            u, model = m["usage"], m["model"]
+            window = 1_000_000 if "[1m]" in model or not NARROW.match(model) else 200_000
+            compacted = any(b'"compact_boundary"' in l and (b := entry(l)) and b.get("subtype") == "compact_boundary" for l in lines[i+1:])
+            return dict(used=None if compacted else u["input_tokens"]+u.get("cache_read_input_tokens", 0)+u.get("cache_creation_input_tokens", 0)+u["output_tokens"],
+                        window=window, compacts=(w := compact_window(model.removesuffix("[1m]"), cwd)) and min(w, window)-BUFFER)
+    return None
+
+def codex_context(path, cwd):
+    """Codex reports its context with every turn; it compacts where config.toml's model_auto_compact_token_limit says."""
+    import tomllib
+    for line in reversed(tail(path)):
+        if b'"token_count"' in line and (e := entry(line)) and e.get("type") == "event_msg" and (p := e["payload"])["type"] == "token_count" and (info := p.get("info")):
+            try: conf = tomllib.loads((Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser()/"config.toml").read_text())
+            except (OSError, ValueError): conf = {}
+            return dict(used=info["last_token_usage"]["total_tokens"], window=info["model_context_window"], compacts=size(conf.get("model_auto_compact_token_limit")))
+    return None
+
+CONTEXT, CONTEXTS = {}, {"claude-code": claude_context, "codex": codex_context}
+
+def context(meta):
+    """How full this session's context window is: {used, window, compacts} in tokens (used None right after a compaction,
+    compacts None when auto-compaction is off or unknown), or None when its transcript does not say."""
+    return fresh(CONTEXT, meta, lambda path: CONTEXTS[meta["provider"]](path, meta["cwd"])) if meta["provider"] in CONTEXTS else None

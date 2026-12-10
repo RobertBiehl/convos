@@ -606,6 +606,18 @@ function Progress({ counts, big }) {
   return html`<div class="progress ${big ? "big" : ""}" title=${BAR.filter((k) => counts[k]).map((k) => `${counts[k]} ${STATUS[k]}`).join(" · ")}>${BAR.map((k) => counts[k] ? html`<span class="b-${k}" style=${{ flexGrow: counts[k] }} />` : null)}</div>`;
 }
 
+// how full a session's context window is: filled to what its next request sends, a tick where the agent auto-compacts
+const tok = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e3)}k`;
+function ContextBar({ c, big }) {
+  if (!c) return null;
+  const at = (n) => `${Math.min(100, n / c.window * 100)}%`, near = c.used != null && c.compacts && c.used >= c.compacts * 0.85;
+  const label = c.used == null ? `Just compacted · its size shows with the next reply · ${tok(c.window)} window` : `${tok(c.used)} of ${tok(c.window)} context (${Math.round(c.used / c.window * 100)}%) · ${c.compacts ? `auto-compacts at ${tok(c.compacts)}${c.used < c.compacts ? `, ${tok(c.compacts - c.used)} left` : ""}` : "auto-compact off or unknown"}`;
+  return html`<div class="ctx ${big ? "big" : ""}" title=${label}>
+    <div class="ctxbar"><span class="fill ${near ? "near" : ""}" style=${{ width: at(c.used || 0) }} />${c.compacts ? html`<i class="mark" style=${{ left: at(c.compacts) }} />` : null}</div>
+    <span class="ctxn">${big ? label : c.used == null ? "compacted" : tok(c.used)}</span>
+  </div>`;
+}
+
 function Sidebar() {
   const rows = ordered(), closedCount = S.sessions.filter((s) => s.closed).length;
   return html`<aside class="side">
@@ -619,6 +631,7 @@ function Sidebar() {
             <div class="title">${s.title}</div>
             <div class="sub">${s.limit ? html`<span class="lim" title=${s.limit.text}>${limitOf(s).short}</span>` : s.unheard?.length ? html`<span class="lim" title=${DEAF(s)}>not taking your messages</span>` : s.status === "working" && s.activity ? html`<span class="act">${s.activity.text}</span>` : s.status === "blocked" && s.why ? html`<span class="why" title=${s.why}>${s.why}</span>` : html`<span>${base(s.cwd)}</span><span>·</span><span>${ago(s.updated)}</span>`}</div>
             ${s.items ? html`<div class="mini"><${Progress} counts=${s.counts} /></div>` : null}
+            <${ContextBar} c=${s.context} />
           </div>
           <div class="right">${i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${s.asks ? html`<button class="badge" title="Go to what needs you" onClick=${(e) => { e.stopPropagation(); needYou(s.id); }}>${s.asks}</button>` : unread ? html`<span class="unread" />` : null}${s.live ? html`<span class="dot live" title="live" />` : null}</div>
         </div>`;
@@ -743,6 +756,7 @@ function SessionInfo({ s, d }) {
       <span class="m"><code>${s.id}</code></span>
       ${d.runtime?.cost ? html`<span class="m">$${d.runtime.cost.toFixed(2)}</span>` : null}
     </div>
+    <${ContextBar} c=${s.context} big />
     ${s.origin === "gui" && S.meta.providers?.[s.provider] ? html`<${Tuning} s=${s} /><${Permissions} s=${s} />` : null}
     ${s.unheard?.length ? html`<div class="limitline">${G.clock}<div>${DEAF(s)} A turn it may still run stops.<div class="btns resetbtn"><button class="abtn primary" onClick=${restartSession}>Restart and resend</button></div></div></div>`
       : s.switching?.startsWith("restarting") ? html`<div class="permask"><div>Restarts on its conversation once its current turn ends${s.switching === "restarting at prompt" ? ", or at its next permission prompt" : ""}.</div></div>` : null}
