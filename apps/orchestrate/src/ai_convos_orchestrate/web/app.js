@@ -67,7 +67,12 @@ function etaOf(it) {
   const t = new Date(it.eta), left = (t - Date.now()) / 1000, at = t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return { late: left < 0, at, text: left < 0 ? `${span(-left)} past ETA` : `ETA ${at}`, title: left < 0 ? `ETA was ${t.toLocaleString()}` : `ETA ${t.toLocaleString()}, in ${span(left)}` };
 }
-const Eta = ({ it }) => { const e = etaOf(it); return e ? html`<span class="eta ${e.late ? "late" : ""}" title=${e.title}>${G.clock}${e.text}</span>` : null; };
+const Eta = ({ it }) => {
+  const e = etaOf(it);
+  return html`
+    ${it.wake ? html`<span class="eta">${G.clock}${it.wake.at ? "Wake " + new Date(it.wake.at).toLocaleString() : "Waiting for event"}</span>` : null}
+    ${e ? html`<span class="eta ${e.late ? "late" : ""}" title=${e.title}>${G.clock}${e.text}</span>` : null}`;
+};
 // the provider's usage limit stopped this session's last turn: words wait until a minute after the reset, then go out
 const clock = (t) => t.toLocaleString([], t.toDateString() === new Date().toDateString() ? { hour: "2-digit", minute: "2-digit" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
 function limitOf(s) {
@@ -977,7 +982,7 @@ const drawn = new Map();
 function rowOf(d, sid, unseen, { i, depth }) {
   const p = S.pulses[i.id], sel = S.sel[S.cur] === i.id, e = etaOf(i), key = `${sid}:${i.id}`;
   const v = { i, depth, eff: d.effective[i.id], p: p && Date.now() - p.at < 1600 ? p : null, sel, ri: sel ? resIdx(i.id) : -1, comments: lookup(d).comments.get(i.id)?.length || 0, results: resultsFor(d, i.id), kids: childrenOf(sid, i.id), unread: unseen.has(i.id) };
-  const shows = JSON.stringify([i.updated, i.archived, i.archived_by, ago(i.updated), e && [e.text, e.title], v.p && [v.p.kind, v.p.n], v.results.map((a) => a.id), v.kids.map((k) => [k.id, k.title, k.status]), depth, v.eff, sel, v.ri, v.comments, v.unread, onHost()]);
+  const shows = JSON.stringify([i.updated, i.archived, i.archived_by, i.wake, ago(i.updated), e && [e.text, e.title], v.p && [v.p.kind, v.p.n], v.results.map((a) => a.id), v.kids.map((k) => [k.id, k.title, k.status]), depth, v.eff, sel, v.ri, v.comments, v.unread, onHost()]);
   if (drawn.get(key)?.[0] !== shows) drawn.set(key, [shows, html`<${ItemRow} key=${i.id} ...${v} />`]);
   return drawn.get(key)[1];
 }

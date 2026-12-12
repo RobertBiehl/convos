@@ -54,8 +54,11 @@ def apply(s, e, body):
         item = s["items"][e["item"]]
         # a reason belongs to the status it explains, so a new status without one drops the old reason
         item.update({**({"why": None} if "status" in e["changes"] else {}), **e["changes"], **({"description": body} if e["description"] else {}), "updated": at})
+        if item["status"] not in OPEN: item.pop("wake", None)
         if "status" in e["changes"]: item["history"].append(dict(status=e["changes"]["status"], actor=actor, at=at, why=e["changes"].get("why")))
-    elif kind == "comment": s["comments"][e["comment"]] = dict(id=e["comment"], target=e["target"], reply_to=e["reply_to"], actor=actor, text=body, files=e.get("files", []), at=at, delivered=None if actor in ("user", "orchestrate") else at, notice=e.get("notice"))
+    elif kind == "comment":
+        if "wake" in e: s["items"][e["target"]].pop("wake", None)
+        s["comments"][e["comment"]] = dict(id=e["comment"], target=e["target"], reply_to=e["reply_to"], actor=actor, text=body, files=e.get("files", []), at=at, delivered=None if actor in ("user", "orchestrate") else at, notice=e.get("notice"))
     elif kind == "attach":
         s["attachments"][e["attachment"]] = dict(id=e["attachment"], target=e["target"], actor=actor, caption=body, at=at, replaces=e.get("replaces"), replaced_by=None, **e["file"])
         # a newer version of a result takes its place on the row; the old one stays reachable by its id
@@ -70,6 +73,9 @@ def apply(s, e, body):
         for i in e["items"]: s["items"][i].update(archived=at if e["archived"] else None, archived_by=actor if e["archived"] else None)
     elif kind == "close": s["closed"] = at
     elif kind == "reopen": s["closed"] = None
+    if kind == "close" or kind == "archive" and e["archived"]:
+        for i, x in s["items"].items():
+            if x.get("wake") and (kind == "close" or top(s, i) in e["items"]): x.pop("wake")
     return s
 
 def within(s, target, scope):
@@ -95,6 +101,7 @@ def check(s, e):
     if kind in ("item", "update"):
         changes = e if kind == "item" else e["changes"]
         after = changes["status"] if "status" in changes else s["items"][e["item"]]["status"]
+        if changes.get("wake") and after not in OPEN: raise ValueError("Only open items can request a wake")
         if changes.get("why") and after not in EXPLAINED: raise ValueError(f"--why explains a {', '.join(EXPLAINED[:-1])} or {EXPLAINED[-1]} row, not a {after} one")
         # the user knows why they blocked a row; an agent's blocked row must tell the user what it waits for
         if changes.get("status") == "blocked" and not changes.get("why") and e["actor"] != "user": raise ValueError("Say why it is blocked: --why 'what it waits for'. If it waits on the user to do something, use need instead: convos orchestrate need 'WHAT THEY DO' --on ITEM")
@@ -139,6 +146,8 @@ def _append(sid, kind, actor, body, scope, blob, fields):
         if kind in ALLOC: fields[ALLOC[kind][0]] = f"{ALLOC[kind][1]}{len(s[ALLOC[kind][2]])+1}"
         e = dict(v=V, seq=s["seq"]+1, kind=kind, actor=actor, at=now(), scope=scope, **fields)
         check(s, e)
+        # Compare and consume under the session lock. A retry or stale timer cannot fire a replacement.
+        if kind == "comment" and "wake" in e and (s["closed"] or s["items"][e["target"]].get("wake") != e["wake"]): return s, None
         mid = f"orchestrate-{sid}-{e['seq']}"
         msg = dict(id=mid, conversation_id=sid, role="user" if actor == "user" else "assistant", content=body, thinking=None, created_at=e["at"], model=None, metadata=json.dumps(dict(orchestrate=e)), parent_id=None)
         files = [e["file"]] if blob else e.get("files", [])

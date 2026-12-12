@@ -136,6 +136,33 @@ field names the current session or its selected row. When a child
 reaches *needs you*, *done*, *failed*, or *closed*, the parent receives a notice in that
 item's thread, so one session can orchestrate everything below it.
 
+## One follow-up on an item
+
+A planned row can wait for an external change without keeping a turn busy.
+Its title and description tell the next turn what to check.
+
+```sh
+convos orchestrate set i3 --wake 45m
+convos orchestrate set i3 --wake 2030-05-01T10:00:00+02:00
+convos orchestrate set i3 --wake none
+```
+
+Each request replaces the previous one. The ETA remains independent. The IDE
+server notices due rows, including after a restart. To wait for a trusted local
+producer such as a build watcher, arm the row with
+`convos orchestrate set i3 --wake event --json`. Pass the returned
+`changes.wake.key` to that producer. It runs
+`convos orchestrate -s SESSION signal i3 KEY` when the condition is met.
+The key identifies this arm only. It confers no additional permissions.
+A repeated or superseded signal reports queued=false. No payload, network
+listener, polling command or executable is stored. The producer owns detection.
+
+Finishing the row, archiving its tree or closing the session cancels untriggered
+requests. Stopping a process alone leaves its board open. Once triggered, a
+regular Orchestrate notice is in the archive and follows existing delivery rules.
+The IDE must be running to push it. Unreachable sessions can read their inbox.
+A notice is a reason to check again and carries no user authorization.
+
 ## Delivery to sessions
 
 The user's comments and answers, and child notices, reach the session through the best

@@ -518,6 +518,20 @@ def nudge(sid, items):
         store.emit(sid, "comment", "orchestrate", text, target=i, reply_to=None, notice=f"eta:{i}:{x['eta']}")
     runtime.deliver(sid)
 
+def wake_items(sid, due):
+    for i, w in due:
+        store.emit(sid, "comment", "orchestrate", f"Scheduled follow-up for {i} ({w['at']}). Recheck what changed.", target=i, reply_to=None, wake=w, notice=f"wake:{i}:{w['at']}")
+
+def due_wakes(s):
+    return [(i, w) for i, x in s["items"].items() if (w := x.get("wake")) and "at" in w and w["at"] <= store.now()]
+
+def retry_delivery(sid, s):
+    if not (pending := store.pending(s)) or transcripts.holding(s["session"]): return False
+    if s["session"]["origin"] != "gui": return channels.reachable(s)
+    # A local signal can arrive with the server down. Route it here, never from a producer process.
+    follow = any((p.get("notice") or "").startswith(("signal:", "wake:")) for p in pending)
+    return transcripts.limit(s["session"]) or (follow and not runtime.busy(sid))
+
 def pump():
     """Retry delivery to joined sessions, tell parents about their children, and keep managed runtime truthful."""
     last, recover_at, net_at = {sid: store.status(s) for sid in store.session_ids() if (s := store.peek(sid))}, 0, 0
@@ -545,12 +559,12 @@ def pump():
                 last[sid] = state
             if s and s["closed"] and runtime.alive(sid) and not runtime.busy(sid): runtime.once(f"stop {sid}", runtime.stop, sid)
             if s: runtime.listen(sid, s["session"])
+            if s and not s["closed"] and (due := due_wakes(s)): runtime.once(f"wake {sid}", wake_items, sid, due)
             if s and not s["closed"] and (late := [i for i in store.lapsed(s) if (sid, i, s["items"][i]["eta"]) not in NUDGED]):
                 NUDGED.update((sid, i, s["items"][i]["eta"]) for i in late)
                 background(nudge, sid, late)
             # words held for a usage limit go out once it resets; joined sessions get every word their channel can take
-            gui = s and s["session"]["origin"] == "gui"
-            if s and not s["closed"] and store.pending(s) and not transcripts.holding(s["session"]) and (transcripts.limit(s["session"]) if gui else channels.reachable(s)):
+            if s and not s["closed"] and retry_delivery(sid, s):
                 runtime.once(f"deliver {sid}", runtime.deliver, sid)
 
 def free_port(preferred, wait=6):

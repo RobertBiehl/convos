@@ -60,9 +60,10 @@ def board(s):
     new = store.unread(s, marks)
     # what the user has read, so the agent knows what it may archive: unseen rows stay, finished rows the user has read may go
     def due(i): return "" if not i.get("eta") or i["status"] not in store.OPEN else f" · {store.span(store.secs(i['eta']))} past its ETA" if i["eta"] < store.now() else f" · ETA {store.clock(i['eta'])}"
+    def follow(i): return "" if not (w := i.get("wake")) else " / wake " + (store.clock(w["at"]) if "at" in w else "on event")
     def reason(i): return f" · {i['why']}" if i.get("why") else ""
     def mark(i): return " (archived)" if i.get("archived") else " · unseen by the user" if i["id"] in new else " · archivable" if not i["parent"] and not store.blocked(s, i["id"], marks) else ""
-    def tree(parent, depth): return [line for i in s["items"].values() if i["parent"] == parent for line in [f"{'  '*depth}  {i['id']:<4} [{eff[i['id']]}] {i['title']}{who(i)}{reason(i)}{due(i)}{mark(i)}", *results(i["id"], depth+2), *tree(i["id"], depth+1)]]
+    def tree(parent, depth): return [line for i in s["items"].values() if i["parent"] == parent for line in [f"{'  '*depth}  {i['id']:<4} [{eff[i['id']]}] {i['title']}{who(i)}{reason(i)}{due(i)}{follow(i)}{mark(i)}", *results(i["id"], depth+2), *tree(i["id"], depth+1)]]
     asks = [f"  {a['id']} on {a['target'] or 'session'}: {store.LEAD[a['kind']]} {a['text']}{' -> ' + ' | '.join(a['options']) if a['options'] else ''}" for a in store.open_asks(s)]
     waiting = [store.describe(s, p) for p in store.pending(s)]
     return "\n".join([f"{meta['id']} {meta['title']!r} [{store.status(s)}] {meta['provider']} {meta['cwd']}",
@@ -119,11 +120,19 @@ def add(ctx: typer.Context, title: str, description: str = typer.Option("", "--d
 @cmd(name="set")
 def set_(ctx: typer.Context, item: str, status: str = typer.Option(None, "--status"), title: str = typer.Option(None, "--title"),
         description: str = typer.Option(None, "--description", "-d", help="Markdown; '-' reads stdin"),
+        wake: str = typer.Option(None, "--wake", help="One follow-up on an open row: 45m, 2h, ISO time with offset, event, or none"),
         eta: str = typer.Option(None, "--eta", help="When you expect it done: 45m, 2h, 18:30, an ISO time; 'none' clears"),
         why: str = typer.Option(None, "--why", help="Why it is blocked, failed, or skipped: what it waits for, and on whom")):
     """Change an item's status, title, ETA, reason, or description."""
     changes = {k: v for k, v in dict(status=status, title=title, why=why and why.strip()).items() if v} | ({"eta": eta_at(eta)} if eta is not None else {})
-    if not changes and description is None: raise ValueError("Nothing to change: pass --status, --title, --eta, --why, or --description")
+    if wake is not None:
+        if wake == "event": changes["wake"] = {"key": store.new_id()}
+        elif wake == "none": changes["wake"] = None
+        else:
+            if not re.fullmatch(r"(?:[0-9]{1,4}h)?(?:[0-9]{1,4}m)?", wake) and datetime.fromisoformat(wake).tzinfo is None: raise ValueError("Give an explicit time zone for --wake")
+            if not (at := eta_at(wake)) or at <= store.now(): raise ValueError("Choose a future wake time")
+            changes["wake"] = {"at": at}
+    if not changes and description is None: raise ValueError("Nothing to change: pass --status, --title, --eta, --wake, --why, or --description")
     # only real changes are written, so repeating a command neither adds history nor brings an archived row back
     body, now = text_arg(description) if description is not None else "", store.load(ident(ctx))["items"].get(item)
     if now:
@@ -134,7 +143,15 @@ def set_(ctx: typer.Context, item: str, status: str = typer.Option(None, "--stat
     s, e = emit(ctx, "update", body, item=item, changes=changes, description=description is not None)
     x = s["items"][item]
     due, reason = f" (ETA {store.clock(x['eta'])})" if x.get("eta") else "", f" · {x['why']}" if x.get("why") else ""
+    if w := x.get("wake"): due += " / wake " + (w["at"] if "at" in w else "on event " + w["key"])
     report(ctx, dict(item=item, changes=changes), f"{item} [{x['status']}] {x['title']}{reason}{due}")
+
+@cmd
+def signal(ctx: typer.Context, item: str, key: str):
+    """Notify an item once using the key from set --wake event. No external message is accepted."""
+    sid = store.resolve(ctx.obj["session"])
+    _, e = store.emit(sid, "comment", "orchestrate", f"Event for {item}. Recheck its source.", scope=ctx.obj["scope"], target=item, reply_to=None, wake={"key": key}, notice=f"signal:{item}:{key}")
+    out(ctx, dict(item=item, queued=bool(e)), f"{item}: " + ("event recorded" if e else "no matching watch"))
 
 @cmd
 def archive(ctx: typer.Context, items: list[str] = typer.Argument(..., help="Top-level rows")):
