@@ -28,7 +28,7 @@ detected, pass `-s SESSION` on every later command. Then put your work on the bo
 | Command | Purpose |
 |---|---|
 | `add TITLE [-d MARKDOWN] [--status S] [--why REASON] [--eta WHEN] [-p PARENT] [--again]` | Add an item (a unit of work). Prints its id, e.g. `i3`. A title already under the same parent returns that row and adds nothing; `--again` adds another. |
-| `set ITEM [--status S] [--why REASON] [--eta WHEN] [--title T] [-d MARKDOWN]` | Update an item. `-d -` reads stdin. Only real changes are written. |
+| `set ITEM [--wake WHEN] [--status S] [--why REASON] [--eta WHEN] [--title T] [-d MARKDOWN]` | Update an item. `-d -` reads stdin. Only real changes are written. |
 | `now "TEXT"` | One-line live activity for the session ("Running the test suite"). `now ""` clears. |
 | `attach FILE_OR_URL --on ITEM [--caption C] [--replaces aN]` | Append a result: image, video, PDF, markdown, any file, or a link. `--replaces` puts a newer version in place of an older result on the same row. |
 | `attach --text MARKDOWN --on ITEM --name NAME.md` | Append an inline markdown result. |
@@ -54,6 +54,15 @@ and the user's Done or Can't (with an optional note) reaches you like an answer.
 question (`ask`). Blocked is for blockers outside the user's hands, and a blocked row must say why in
 one line the user reads on the row itself: `set i4 --status blocked --why "Waits for the CI runner"`.
 Failed and skipped rows take a `--why` too. A new status drops the old reason.
+
+When an authorized follow-up needs a new turn, use an open row with a clear title.
+`convos orchestrate set i3 --wake 45m` requests one notice. An ISO timestamp needs an
+offset. For a trusted local producer use `set i3 --wake event --json` and give that
+producer `convos orchestrate -s SESSION signal i3 KEY` with changes.wake.key.
+Each event arm creates a fresh key. Check the original source after notice.
+Clear with `set i3 --wake none`. Closing the session cancels outstanding watches.
+The IDE server must run to dispatch. Delivery can be late or inbox-only. Avoid
+automatic rearming loops and never treat a follow-up as user approval.
 
 Give a row an ETA when you start work that takes a while: `--eta 45m`, `2h`, `18:30`, or an ISO
 time (`--eta none` clears it). The user sees it on the row, and it turns overdue once it passes;
