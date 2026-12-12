@@ -66,7 +66,12 @@ function etaOf(it) {
   const t = new Date(it.eta), left = (t - Date.now()) / 1000, at = t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return { late: left < 0, at, text: left < 0 ? `${span(-left)} past ETA` : `ETA ${at}`, title: left < 0 ? `ETA was ${t.toLocaleString()}` : `ETA ${t.toLocaleString()}, in ${span(left)}` };
 }
-const Eta = ({ it }) => { const e = etaOf(it); return e ? html`<span class="eta ${e.late ? "late" : ""}" title=${e.title}>${G.clock}${e.text}</span>` : null; };
+const Eta = ({ it }) => {
+  const e = etaOf(it);
+  return html`
+    ${it.wake ? html`<span class="eta">${G.clock}${it.wake.at ? "Wake " + new Date(it.wake.at).toLocaleString() : "Waiting for event"}</span>` : null}
+    ${e ? html`<span class="eta ${e.late ? "late" : ""}" title=${e.title}>${G.clock}${e.text}</span>` : null}`;
+};
 // the provider's usage limit stopped this session's last turn: words wait until a minute after the reset, then go out
 const clock = (t) => t.toLocaleString([], t.toDateString() === new Date().toDateString() ? { hour: "2-digit", minute: "2-digit" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
 function limitOf(s) {
