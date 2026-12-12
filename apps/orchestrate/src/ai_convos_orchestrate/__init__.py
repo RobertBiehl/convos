@@ -177,7 +177,7 @@ def attach(ctx: typer.Context, source: str = typer.Argument(None, help="File pat
         # nothing is copied: the board starts the app where it is, or the command in the folder it was attached from
         if app is not None and not (path := Path(app).expanduser().resolve()).exists(): raise ValueError(f"No such app or file: {app}")
         meta, blob = dict(kind="app", name=name or (path.name if app is not None else run), mime=None, size=None, hash=None, url=None, path=str(path) if app is not None else None, run=run, cwd=os.getcwd()), None
-    elif source.split(":", 1)[0] in ("http", "https"):
+    elif source is not None and source.split(":", 1)[0] in ("http", "https"):
         meta, blob = dict(kind="link", name=name or source, mime=None, size=None, hash=None, url=source), None
     else:
         path = None if text is not None else Path(source).expanduser()
