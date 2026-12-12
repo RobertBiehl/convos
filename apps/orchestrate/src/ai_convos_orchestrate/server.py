@@ -12,7 +12,7 @@ from . import store, runtime, channels, overview, transcripts
 WEB = Path(__file__).with_name("web")
 STATIC = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/vendor/preact-htm.js": "vendor/preact-htm.js", "/vendor/qrcode.js": "vendor/qrcode.js"}
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
-SAFE_INLINE = re.compile(r"^(image/(png|jpeg|gif|webp|avif)|application/pdf|text/plain|text/markdown|text/html|application/json|video/(mp4|webm|ogg|quicktime)|audio/mpeg)$")
+SAFE_INLINE = re.compile(r"^(image/(png|jpeg|gif|webp|avif|svg\+xml)|application/pdf|text/plain|text/markdown|text/html|application/json|video/(mp4|webm|ogg|quicktime)|audio/mpeg)$")
 # an agent's HTML page runs its own scripts (tooltips, tables) in an opaque origin: no cookie, no API, no other result
 PAGE = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
 BODY_LIMIT = 96 << 20  # comment images travel base64-encoded in the request

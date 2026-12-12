@@ -318,3 +318,8 @@ def test_lan_address_is_private_or_none():
     import ipaddress
     ip = server.lan_address()
     assert ip is None or (ipaddress.ip_address(ip).is_private and not ipaddress.ip_address(ip).is_loopback)
+
+
+def test_svg_results_are_served_inline_for_img_tags():
+    from ai_convos_orchestrate import server
+    assert server.SAFE_INLINE.match("image/svg+xml") and not server.SAFE_INLINE.match("image/svg") and not server.SAFE_INLINE.match("application/xml")
