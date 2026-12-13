@@ -282,7 +282,7 @@ const G = {
 
 // ---------------------------------------------------------------- derived views
 // your order of the list first, then the sessions you never moved, oldest first; a child session stays under its parent. Sessions
-// outside any group come first, then each of your groups; a folded group shows only the open session
+// outside any group come first, then each of your groups in your order; a folded group shows none of its sessions
 const byOrder = () => { const rank = new Map(S.order.map((id, n) => [id, n])); return (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || a.created.localeCompare(b.created); };
 function ordered() {
   const vis = S.sessions.filter((s) => S.closed || !s.closed || s.id === S.cur), ids = new Set(vis.map((s) => s.id)), kids = {}, by = byOrder(), out = [];
@@ -291,7 +291,7 @@ function ordered() {
   for (const g of ["", ...S.groups.groups.map((x) => x.id)]) {
     const at = out.length;
     tree((kids[""] || []).filter((s) => groupOf(s) === g), 0, "", g);
-    if (S.folded[g]) out.splice(at, out.length - at, ...out.slice(at).filter((r) => r.s.id === S.cur).map((r) => ({ ...r, depth: 0 })));
+    if (S.folded[g]) out.length = at;
   }
   return out;
 }
@@ -312,6 +312,14 @@ function moveToGroup(s, g, name) {
 }
 const deleteGroup = (g) => saveGroups({ groups: S.groups.groups.filter((x) => x.id !== g.id), of: Object.fromEntries(Object.entries(S.groups.of).filter(([, v]) => v !== g.id)) }, `Deleted the group ${g.name}; its sessions stay`);
 const renameGroup = (g, name) => saveGroups({ ...S.groups, groups: S.groups.groups.map((x) => x.id === g.id ? { ...x, name } : x) });
+// a group moves to just before or after another (a header dragged onto a header), or one step with the palette
+function placeGroup(id, to, after) {
+  const rest = S.groups.groups.filter((x) => x.id !== id);
+  rest.splice(rest.findIndex((x) => x.id === to) + (after ? 1 : 0), 0, S.groups.groups.find((x) => x.id === id));
+  saveGroups({ ...S.groups, groups: rest });
+}
+const shiftGroup = (id, delta) => { const list = S.groups.groups, to = list[list.findIndex((x) => x.id === id) + delta]; if (to) placeGroup(id, to.id, delta > 0); };
+let draggedGroup = null;
 // folding is this device's choice
 function fold(g) { const { [g]: was, ...rest } = S.folded; set({ folded: was ? rest : { ...rest, [g]: true } }); store("folded", S.folded); }
 function flatItems(d) {
@@ -668,6 +676,8 @@ function commands() {
     { group: "Sessions", keys: ["F2"], label: "Rename session (also a double-click on its name)", run: () => set({ renaming: s.id }), when: s },
     { group: "Sessions", keys: ["m"], label: s && groupName(s) ? `Move to another group (now in ${groupName(s)})` : "Put the session in a group (only for you; agents never see groups)", run: () => set({ overlay: { kind: "group" } }), when: s },
     { group: "Sessions", keys: [], label: `Rename the group ${s && groupName(s)}`, run: () => set({ renamingGroup: groupOf(s) }), when: s && groupName(s) },
+    { group: "Sessions", keys: [], label: `Move the group ${s && groupName(s)} up the list`, run: () => shiftGroup(groupOf(s), -1), when: s && groupName(s) && S.groups.groups[0].id !== groupOf(s) },
+    { group: "Sessions", keys: [], label: `Move the group ${s && groupName(s)} down the list`, run: () => shiftGroup(groupOf(s), 1), when: s && groupName(s) && S.groups.groups.at(-1).id !== groupOf(s) },
     { group: "Sessions", keys: [], label: `Delete the group ${s && groupName(s)} (its sessions stay)`, run: () => deleteGroup(S.groups.groups.find((x) => x.id === groupOf(s))), when: s && groupName(s) },
     { group: "Sessions", keys: ["⇧", "X"], label: s?.closed ? "Reopen session" : "Close session (keeps its board)", run: () => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed"), when: s },
     { group: "Sessions", keys: ["."], label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: () => set({ closed: !S.closed }) },
@@ -798,23 +808,45 @@ function ContextBar({ c, busy, big }) {
   </div>`;
 }
 
-// a group's header folds it (a folded group still shows the open session), takes a top-level session dropped on it, and renames on a
-// double-click; its badge counts what needs you inside, and a folded group shows a dot for anything unread
+// a group's header folds it (marked when it holds the open session), moves when dragged onto another header, takes a top-level session
+// dropped on it, and renames on a double-click or its pencil; its badge counts what needs you inside, a folded one shows a dot for unread
 function GroupHead({ g, rows }) {
   const members = S.sessions.filter((s) => groupOf(s) === g.id && (S.closed || !s.closed)), folded = S.folded[g.id];
   const asks = members.reduce((n, s) => n + (s.asks || 0), 0), unread = members.some((s) => s.id !== S.cur && s.seq > (S.seen[s.id] || 0));
-  const over = (e) => { if (rows.find((r) => r.s.id === dragged)?.up !== "") return; e.preventDefault(); e.stopPropagation(); if (S.dropAt || S.dropGroup !== g.id) set({ dropAt: null, dropGroup: g.id }); };
-  const drop = (e) => { e.preventDefault(); e.stopPropagation(); const s = S.sessions.find((x) => x.id === dragged); dragged = null; set({ dropGroup: null }); if (s && groupOf(s) !== g.id) moveToGroup(s, g.id); };
+  const over = (e) => {
+    if (draggedGroup) {
+      if (draggedGroup === g.id) return;
+      e.preventDefault();
+      // before this group from the header's top half, after its whole section (header and sessions) from the lower half
+      const head = e.currentTarget, r = head.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2, list = head.parentElement;
+      let end = head; while (after && end.nextElementSibling?.classList.contains("srow")) end = end.nextElementSibling;
+      const y = Math.round((after ? end.getBoundingClientRect().bottom + 3 : r.top - 4) - list.getBoundingClientRect().top + list.scrollTop);
+      if (S.groupAt?.id !== g.id || S.groupAt.y !== y) set({ groupAt: { id: g.id, after, y } });
+      return;
+    }
+    if (rows.find((r) => r.s.id === dragged)?.up !== "") return;
+    e.preventDefault(); e.stopPropagation();
+    if (S.dropAt || S.dropGroup !== g.id) set({ dropAt: null, dropGroup: g.id });
+  };
+  const drop = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (draggedGroup) { const at = S.groupAt, id = draggedGroup; draggedGroup = null; set({ groupAt: null }); if (at && id !== g.id) placeGroup(id, g.id, at.after); return; }
+    const s = S.sessions.find((x) => x.id === dragged); dragged = null; set({ dropGroup: null }); if (s && groupOf(s) !== g.id) moveToGroup(s, g.id);
+  };
+  const leave = (e) => { if (e.currentTarget.contains(e.relatedTarget)) return; if (S.dropGroup === g.id || S.groupAt?.id === g.id) set({ dropGroup: null, groupAt: null }); };
   if (S.renamingGroup === g.id) {
     const save = (e) => { const t = e.currentTarget.value.trim().replace(/\s+/g, " "); if (e.currentTarget.dataset.done) return; e.currentTarget.dataset.done = 1; set({ renamingGroup: null }); if (t && t !== g.name) renameGroup(g, t); };
     const key = (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); save(e); } if (e.key === "Escape") { e.preventDefault(); e.currentTarget.dataset.done = 1; set({ renamingGroup: null }); } };
     return html`<div class="ghead"><input class="grename" aria-label="Group name" value=${g.name} maxLength="60" ref=${(el) => el && document.activeElement !== el && (el.focus(), el.select())} onKeyDown=${key} onBlur=${save} /></div>`;
   }
-  return html`<div class="ghead ${folded ? "folded" : ""} ${S.dropGroup === g.id ? "drop" : ""}" title=${`${folded ? "Unfold" : "Fold"} · double-click to rename · only you see groups`} onClick=${() => fold(g.id)} onDblClick=${() => set({ renamingGroup: g.id })}
-    onDragOver=${over} onDragLeave=${(e) => !e.currentTarget.contains(e.relatedTarget) && S.dropGroup && set({ dropGroup: null })} onDrop=${drop}>
+  const here = folded && members.some((s) => s.id === S.cur);
+  return html`<div class="ghead ${folded ? "folded" : ""} ${here ? "cur" : ""} ${S.dropGroup === g.id ? "drop" : ""}" title=${`${folded ? "Unfold" : "Fold"}${here ? " · the open session is in here" : ""} · drag to reorder · double-click to rename · only you see groups`} onClick=${() => fold(g.id)} onDblClick=${() => set({ renamingGroup: g.id })}
+    draggable="true" onDragStart=${(e) => { draggedGroup = g.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", g.name); }} onDragEnd=${() => { draggedGroup = null; set({ groupAt: null }); }}
+    onDragOver=${over} onDragLeave=${leave} onDrop=${drop}>
     <svg class="caret" viewBox="0 0 10 10"><path d="M2.5 3.5 5 6.5l2.5-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg><span class="gname">${g.name}</span><span class="gn">${members.length}</span>
     ${asks ? html`<span class="badge">${asks}</span>` : folded && unread ? html`<span class="unread" />` : null}
-    <button class="gx" aria-label="Delete group" title="Delete the group: its sessions stay, outside any group" onClick=${(e) => { e.stopPropagation(); deleteGroup(g); }}>×</button>
+    <button class="gx gren" aria-label="Rename group" title="Rename the group (or double-click its name)" onClick=${(e) => { e.stopPropagation(); set({ renamingGroup: g.id }); }}><svg viewBox="0 0 16 16"><path d="M10.8 2.7l2.5 2.5-7.6 7.6-3.2.7.7-3.2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg></button>
+    <button class="gx gdel" aria-label="Delete group" title="Delete the group: its sessions stay, outside any group" onClick=${(e) => { e.stopPropagation(); deleteGroup(g); }}>×</button>
   </div>`;
 }
 
@@ -838,6 +870,7 @@ function Sidebar() {
           <div class="right">${i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${s.asks ? html`<button class="badge" title="Go to what needs you" onClick=${(e) => { e.stopPropagation(); needYou(s.id); }}>${s.asks}</button>` : unread ? html`<span class="unread" />` : null}${s.live ? html`<span class="dot live" title="live" />` : null}</div>
         </div>`;
       })])}
+      ${S.groupAt ? html`<div class="dropline" style=${{ top: `${S.groupAt.y}px`, left: "4px" }} />` : null}
       ${S.dropAt ? html`<div class="dropline" style=${{ top: `${S.dropAt.y}px`, left: `${S.dropAt.x}px` }} />` : null}
       ${!rows.length ? html`<div class="empty">No sessions yet.<br />Press ${K("n")} to start one, or type <code>/orchestrate</code> in any agent session.</div>` : null}
     </div>
