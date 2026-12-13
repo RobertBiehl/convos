@@ -5,7 +5,7 @@ import { html, render, useState, useEffect, useRef, useLayoutEffect, useMemo } f
 const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem("orch." + k)); localStorage.setItem("orch." + k, JSON.stringify(v)); } catch { return null; } };
 const S = {
   sessions: [], meta: null, cur: null, detail: {}, sel: {}, collab: null,
-  overlay: null, closed: false, order: [], settings: {}, dropAt: null, toast: null, pulses: {}, conn: false, askFocus: null, askPick: {}, drafts: {}, attach: {}, drop: false, optimistic: {}, res: {}, shown: {},
+  overlay: null, closed: false, order: [], groups: { groups: [], of: {} }, folded: store("folded") || {}, renamingGroup: null, dropGroup: null, settings: {}, dropAt: null, toast: null, pulses: {}, conn: false, askFocus: null, askPick: {}, drafts: {}, attach: {}, drop: false, optimistic: {}, res: {}, shown: {},
   seen: store("seen") || {}, prev: {},
 };
 let paint = () => {}, followLatest = () => {}, holdDetail = () => {};
@@ -281,15 +281,39 @@ const G = {
 };
 
 // ---------------------------------------------------------------- derived views
-// your order of the list first, then the sessions you never moved, oldest first; a child session stays under its parent
+// your order of the list first, then the sessions you never moved, oldest first; a child session stays under its parent. Sessions
+// outside any group come first, then each of your groups; a folded group shows only the open session
 const byOrder = () => { const rank = new Map(S.order.map((id, n) => [id, n])); return (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || a.created.localeCompare(b.created); };
 function ordered() {
-  const vis = S.sessions.filter((s) => S.closed || !s.closed || s.id === S.cur), ids = new Set(vis.map((s) => s.id)), kids = {}, by = byOrder();
+  const vis = S.sessions.filter((s) => S.closed || !s.closed || s.id === S.cur), ids = new Set(vis.map((s) => s.id)), kids = {}, by = byOrder(), out = [];
   for (const s of vis) { const p = s.parent?.split(":")[0]; (kids[p && ids.has(p) ? p : ""] ||= []).push(s); }
-  const out = [], walk = (k, depth) => (kids[k] || []).sort(by).forEach((s) => { out.push({ s, depth, up: k }); walk(s.id, depth + 1); });
-  walk("", 0);
+  const tree = (list, depth, up, g) => list.sort(by).forEach((s) => { out.push({ s, depth, up, g }); tree(kids[s.id] || [], depth + 1, s.id, g); });
+  for (const g of ["", ...S.groups.groups.map((x) => x.id)]) {
+    const at = out.length;
+    tree((kids[""] || []).filter((s) => groupOf(s) === g), 0, "", g);
+    if (S.folded[g]) out.splice(at, out.length - at, ...out.slice(at).filter((r) => r.s.id === S.cur).map((r) => ({ ...r, depth: 0 })));
+  }
   return out;
 }
+// groups are yours alone: no agent sees them and a group sends nothing. A session's top-level ancestor decides its group
+const topOf = (s) => { for (let p; s.parent && (p = S.sessions.find((x) => x.id === s.parent.split(":")[0])); s = p); return s; };
+const groupOf = (s) => { const g = S.groups.of[topOf(s).id]; return S.groups.groups.some((x) => x.id === g) ? g : ""; };
+const groupName = (s) => S.groups.groups.find((x) => x.id === groupOf(s))?.name;
+async function saveGroups(next, msg) {
+  const was = S.groups;
+  set({ groups: next });
+  try { set({ groups: await api.post("/api/groups", next) }); if (msg) toast(msg); } catch (e) { set({ groups: was }); fail(e); }
+}
+// a session goes into a group (a new one when named), or out of any with no group; a child session takes its top-level session along
+function moveToGroup(s, g, name) {
+  const top = topOf(s), id = name ? `g${[...crypto.getRandomValues(new Uint8Array(3))].map((b) => b.toString(16).padStart(2, "0")).join("")}` : g;
+  const groups = name ? [...S.groups.groups, { id, name }] : S.groups.groups, of = Object.fromEntries([...Object.entries(S.groups.of).filter(([k]) => k !== top.id), ...(id ? [[top.id, id]] : [])]);
+  saveGroups({ groups, of }, `Moved ${top.id === s.id ? "" : `${top.title} and its sessions `}${id ? `to ${groups.find((x) => x.id === id).name}` : "out of its group"}`);
+}
+const deleteGroup = (g) => saveGroups({ groups: S.groups.groups.filter((x) => x.id !== g.id), of: Object.fromEntries(Object.entries(S.groups.of).filter(([, v]) => v !== g.id)) }, `Deleted the group ${g.name}; its sessions stay`);
+const renameGroup = (g, name) => saveGroups({ ...S.groups, groups: S.groups.groups.map((x) => x.id === g.id ? { ...x, name } : x) });
+// folding is this device's choice
+function fold(g) { const { [g]: was, ...rest } = S.folded; set({ folded: was ? rest : { ...rest, [g]: true } }); store("folded", S.folded); }
 function flatItems(d) {
   const kids = {};
   for (const i of Object.values(d.items)) (kids[i.parent || ""] ||= []).push(i);
@@ -423,6 +447,7 @@ function connect() {
   es.onerror = () => { set({ conn: false }); fetch("/api/meta").then((r) => r.status === 401 && (es.close(), locked())).catch(() => {}); };
   es.addEventListener("order", (e) => set({ order: JSON.parse(e.data) }));
   es.addEventListener("settings", (e) => set({ settings: JSON.parse(e.data) }));
+  es.addEventListener("groups", (e) => set({ groups: JSON.parse(e.data) }));
   es.addEventListener("version", (e) => { const v = JSON.parse(e.data); if (!S.version) S.version = v; else if (v !== S.version) reloadInPlace(); });
   // the open session reloads on every change; a board cached from earlier reloads when it fell behind (or its agent received
   // words since), so switching back is current
@@ -641,6 +666,9 @@ function commands() {
     { group: "Sessions", keys: ["x"], label: "Stop session", run: () => act({ kind: "stop" }, "Stopping…"), when: s && s.origin === "gui" && s.live },
     { group: "Sessions", keys: ["⇧", "R"], label: "Restart session on its conversation (applies an agent update)", run: restartSession, when: s && s.agent },
     { group: "Sessions", keys: ["F2"], label: "Rename session (also a double-click on its name)", run: () => set({ renaming: s.id }), when: s },
+    { group: "Sessions", keys: ["m"], label: s && groupName(s) ? `Move to another group (now in ${groupName(s)})` : "Put the session in a group (only for you; agents never see groups)", run: () => set({ overlay: { kind: "group" } }), when: s },
+    { group: "Sessions", keys: [], label: `Rename the group ${s && groupName(s)}`, run: () => set({ renamingGroup: groupOf(s) }), when: s && groupName(s) },
+    { group: "Sessions", keys: [], label: `Delete the group ${s && groupName(s)} (its sessions stay)`, run: () => deleteGroup(S.groups.groups.find((x) => x.id === groupOf(s))), when: s && groupName(s) },
     { group: "Sessions", keys: ["⇧", "X"], label: s?.closed ? "Reopen session" : "Close session (keeps its board)", run: () => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed"), when: s },
     { group: "Sessions", keys: ["."], label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: () => set({ closed: !S.closed }) },
     { group: "View", keys: [], label: "Credentials and logins: what agents' tools may use on this computer", run: () => set({ overlay: { kind: "credentials" } }) },
@@ -679,7 +707,15 @@ function dragOver(e, rows, i) {
   const y = Math.round((after ? el(end).bottom : el(j).top) - top.top + list.scrollTop), x = Math.round(el(j).left - top.left);
   if (S.dropAt?.y !== y || S.dropAt.x !== x) set({ dropAt: { to: rows[j].s.id, after, y, x } });
 }
-function dropped(e) { e.preventDefault(); const d = S.dropAt; set({ dropAt: null }); if (d && dragged) place(dragged, d.to, d.after); dragged = null; }
+// a top-level session dropped beside one in another group joins that group
+function dropped(e) {
+  e.preventDefault();
+  const d = S.dropAt, rows = ordered(), me = rows.find((r) => r.s.id === dragged), to = d && rows.find((r) => r.s.id === d.to);
+  set({ dropAt: null });
+  if (d && me) place(me.s.id, d.to, d.after);
+  if (me && to && me.up === "" && me.g !== to.g) moveToGroup(me.s, to.g);
+  dragged = null;
+}
 function cycle(delta) { const o = ordered(), i = o.findIndex((r) => r.s.id === S.cur); if (o.length) go(o[(i + delta + o.length) % o.length].s.id); }
 // every "needs you" signal lands here: the session, the row the question is on, and the question itself, ready for 1-9
 async function needYou(sid = S.cur, ask = null) {
@@ -733,7 +769,7 @@ function onKey(e) {
     n: newSession, N: newSession,
     r: () => s?.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" && act({ kind: "resume" }, "Resuming…"), x: () => s?.origin === "gui" && s.live && act({ kind: "stop" }, "Stopping…"),
     X: () => s && act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed · its board stays here"), R: () => s?.agent && restartSession(),
-    p: () => s?.parent && go(s.parent.split(":")[0]), ".": () => set({ closed: !S.closed }), F2: () => s && set({ renaming: s.id }),
+    p: () => s?.parent && go(s.parent.split(":")[0]), ".": () => set({ closed: !S.closed }), F2: () => s && set({ renaming: s.id }), m: () => s && set({ overlay: { kind: "group" } }),
     L: toggleTheme, "?": () => set({ overlay: { kind: "help" } }), "/": () => set({ overlay: { kind: "palette" } }),
   };
   if (map[k]) { e.preventDefault(); map[k](); }
@@ -762,15 +798,36 @@ function ContextBar({ c, busy, big }) {
   </div>`;
 }
 
+// a group's header folds it (a folded group still shows the open session), takes a top-level session dropped on it, and renames on a
+// double-click; its badge counts what needs you inside, and a folded group shows a dot for anything unread
+function GroupHead({ g, rows }) {
+  const members = S.sessions.filter((s) => groupOf(s) === g.id && (S.closed || !s.closed)), folded = S.folded[g.id];
+  const asks = members.reduce((n, s) => n + (s.asks || 0), 0), unread = members.some((s) => s.id !== S.cur && s.seq > (S.seen[s.id] || 0));
+  const over = (e) => { if (rows.find((r) => r.s.id === dragged)?.up !== "") return; e.preventDefault(); e.stopPropagation(); if (S.dropAt || S.dropGroup !== g.id) set({ dropAt: null, dropGroup: g.id }); };
+  const drop = (e) => { e.preventDefault(); e.stopPropagation(); const s = S.sessions.find((x) => x.id === dragged); dragged = null; set({ dropGroup: null }); if (s && groupOf(s) !== g.id) moveToGroup(s, g.id); };
+  if (S.renamingGroup === g.id) {
+    const save = (e) => { const t = e.currentTarget.value.trim().replace(/\s+/g, " "); if (e.currentTarget.dataset.done) return; e.currentTarget.dataset.done = 1; set({ renamingGroup: null }); if (t && t !== g.name) renameGroup(g, t); };
+    const key = (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); save(e); } if (e.key === "Escape") { e.preventDefault(); e.currentTarget.dataset.done = 1; set({ renamingGroup: null }); } };
+    return html`<div class="ghead"><input class="grename" aria-label="Group name" value=${g.name} maxLength="60" ref=${(el) => el && document.activeElement !== el && (el.focus(), el.select())} onKeyDown=${key} onBlur=${save} /></div>`;
+  }
+  return html`<div class="ghead ${folded ? "folded" : ""} ${S.dropGroup === g.id ? "drop" : ""}" title=${`${folded ? "Unfold" : "Fold"} · double-click to rename · only you see groups`} onClick=${() => fold(g.id)} onDblClick=${() => set({ renamingGroup: g.id })}
+    onDragOver=${over} onDragLeave=${(e) => !e.currentTarget.contains(e.relatedTarget) && S.dropGroup && set({ dropGroup: null })} onDrop=${drop}>
+    <svg class="caret" viewBox="0 0 10 10"><path d="M2.5 3.5 5 6.5l2.5-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg><span class="gname">${g.name}</span><span class="gn">${members.length}</span>
+    ${asks ? html`<span class="badge">${asks}</span>` : folded && unread ? html`<span class="unread" />` : null}
+    <button class="gx" aria-label="Delete group" title="Delete the group: its sessions stay, outside any group" onClick=${(e) => { e.stopPropagation(); deleteGroup(g); }}>×</button>
+  </div>`;
+}
+
 function Sidebar() {
   const rows = ordered(), closedCount = S.sessions.filter((s) => s.closed).length;
   return html`<aside class="side">
     <h6><span class="grow">Sessions</span><${Hot} k="n">new<//></h6>
     <div class="sessions" onDragLeave=${(e) => !e.currentTarget.contains(e.relatedTarget) && set({ dropAt: null })}>
-      ${rows.map(({ s, depth }, i) => {
+      ${["", ...S.groups.groups].map((g) => [g ? html`<${GroupHead} key=${`g-${g.id}`} g=${g} rows=${rows} />` : null, ...rows.map(({ s, depth, g: at }, i) => {
+        if (at !== (g ? g.id : "")) return null;
         const unread = s.id !== S.cur && s.seq > (S.seen[s.id] || 0);
         return html`<div key=${s.id} data-session=${s.id} class="srow ${s.id === S.cur ? "cur" : ""} ${s.closed ? "closed" : ""} ${depth ? "child" : ""}" style=${depth > 1 ? { marginLeft: `${depth * 14}px` } : null} onClick=${() => go(s.id)}
-          draggable="true" onDragStart=${(e) => { dragged = s.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", s.id); }} onDragOver=${(e) => dragOver(e, rows, i)} onDrop=${dropped} onDragEnd=${() => { dragged = null; set({ dropAt: null }); }}>
+          draggable="true" onDragStart=${(e) => { dragged = s.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", s.id); }} onDragOver=${(e) => dragOver(e, rows, i)} onDrop=${dropped} onDragEnd=${() => { dragged = null; set({ dropAt: null, dropGroup: null }); }}>
           <${SI} s=${s.status} />
           <div style="min-width:0">
             <div class="title">${s.title}</div>
@@ -780,7 +837,7 @@ function Sidebar() {
           </div>
           <div class="right">${i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${s.asks ? html`<button class="badge" title="Go to what needs you" onClick=${(e) => { e.stopPropagation(); needYou(s.id); }}>${s.asks}</button>` : unread ? html`<span class="unread" />` : null}${s.live ? html`<span class="dot live" title="live" />` : null}</div>
         </div>`;
-      })}
+      })])}
       ${S.dropAt ? html`<div class="dropline" style=${{ top: `${S.dropAt.y}px`, left: `${S.dropAt.x}px` }} />` : null}
       ${!rows.length ? html`<div class="empty">No sessions yet.<br />Press ${K("n")} to start one, or type <code>/orchestrate</code> in any agent session.</div>` : null}
     </div>
@@ -899,6 +956,7 @@ function SessionInfo({ s, d }) {
       ${s.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" ? html`<button class="abtn" onClick=${() => act({ kind: "resume" }, "Resuming…")}>${K("r")} Resume</button>` : null}
       <button class="abtn" onClick=${() => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed")}>${K("⇧", "X")} ${s.closed ? "Reopen" : "Close"}</button>
       <button class="abtn" title="Give the session a name of your own; an agent's later title no longer replaces it" onClick=${() => set({ renaming: s.id })}>${K("F2")} Rename</button>
+      <button class="abtn" title="Put the session in one of your groups in the list; agents never see groups" onClick=${() => set({ overlay: { kind: "group" } })}>${K("m")} ${groupName(s) ? `Group · ${groupName(s)}` : "Group"}</button>
       ${movable(s) ? html`<button class="abtn" title="End its terminal agent and continue the same conversation here, so restart, model and effort work on it" onClick=${() => planMove(s)}>Move into orchestrate</button>` : null}
     </div>
     ${S.moving?.id === s.id && movable(s) ? html`<${MoveBox} plan=${S.moving.plan} />` : null}
@@ -1508,6 +1566,7 @@ function Overlay() {
   if (o.kind === "convos") return html`<${ConvosSheet} />`;
   if (o.kind === "usage") return html`<${UsageSheet} />`;
   if (o.kind === "settings") return html`<${Settings} />`;
+  if (o.kind === "group") return html`<${GroupPicker} />`;
   if (o.kind === "phone") return html`<${Phone} />`;
   if (o.kind === "credentials") return html`<${Credentials} />`;
   return null;
@@ -1548,6 +1607,29 @@ function UsageSheet() {
       </div>`;
     })}
     ${u?.error && u.limits.length ? html`<div class="urow more">Last update failed: ${u.error}</div>` : null}
+  </div><//>`;
+}
+
+// ---------------------------------------------------------------- groups (m): the open session's group, only for you
+function GroupPicker() {
+  const s = cur(), now = s ? groupOf(s) : "", list = S.groups.groups, close = () => set({ overlay: null }), input = useRef();
+  const pick = (g) => { close(); if (g !== now) moveToGroup(s, g); };
+  const create = (e) => { e.preventDefault(); const name = input.current.value.trim().replace(/\s+/g, " "); if (name) { close(); moveToGroup(s, null, name); } };
+  useKeys((e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); return true; }
+    if (e.target.matches("input")) return false;
+    if (/^[0-9]$/.test(e.key) && (e.key === "0" || list[+e.key - 1])) { e.preventDefault(); pick(e.key === "0" ? "" : list[+e.key - 1].id); return true; }
+    if (e.key === "n") { e.preventDefault(); input.current?.focus(); return true; }
+    if (e.key === "m") { e.preventDefault(); close(); return true; }
+    return true;
+  });
+  useEffect(() => { if (!list.length) input.current?.focus(); }, []);
+  if (!s) return null;
+  const top = topOf(s), mark = (on) => on ? html`<small>now</small>` : null;
+  return html`<${Modal} title=${top.id === s.id ? `Group for “${s.title}”` : `Group for “${top.title}” and its sessions`} onClose=${close} footer=${html`<span class="grow">Groups are only for you: agents never see them, and a group sends nothing between its sessions.</span>`}><div class="mbody groups">
+    ${list.map((g, n) => html`<button class="gpick ${g.id === now ? "on" : ""}" key=${g.id} onClick=${() => pick(g.id)}><span class="grow">${g.name}</span>${mark(g.id === now)}${n < 9 ? html`<kbd>${n + 1}</kbd>` : null}</button>`)}
+    <button class="gpick ${now ? "" : "on"}" onClick=${() => pick("")}><span class="grow">No group</span>${mark(!now)}<kbd>0</kbd></button>
+    <form class="gnew" onSubmit=${create}><input ref=${input} aria-label="New group" placeholder="New group: name it, then ↵" maxLength="60" />${K("n")}</form>
   </div><//>`;
 }
 
@@ -1798,6 +1880,7 @@ function App() {
     [S.meta] = await Promise.all([api.get("/api/meta"), loadSessions()]);
     S.order = S.meta.order || [];
     S.settings = S.meta.settings;
+    S.groups = S.meta.groups;
     S.sessions.forEach((s) => { S.prev[s.id] = s.status; });
     const r = restored();
     if (r) Object.assign(S, { sel: r.sel || {}, res: r.res || {}, closed: r.closed, drafts: r.drafts || {}, shown: r.shown || {}, restore: r });

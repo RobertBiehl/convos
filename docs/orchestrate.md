@@ -354,6 +354,16 @@ session to another place among its siblings, or move the open one with `⌥⇧�
 the list. Sessions you never moved come after the ones you did, oldest first. The order is a setting
 of this server (`~/.convos/orchestrate/order.json`), so every open tab follows it at once.
 
+**Session groups.** Groups are only for you: named sections of the session list. Nesting makes sessions parent and child and lets
+their agents talk; a group does neither. No agent sees it, and it sends nothing between its sessions. `m` (also
+**Group** in the session panel, or the palette) puts the open session in a group, a new one you name there, or
+none; dragging a session onto a group's header or beside a session in another group does the same. A child
+session stays with its top-level session, so moving it moves that whole tree. Sessions outside any group come
+first, then each group in your order of the list. Click a header to fold it (this device only): a folded
+group still shows the open session, its badge counts what needs you inside, and a dot marks anything unread;
+`1`-`9` follow what is visible. Double-click a header to rename it; its `×` (or the palette) deletes the group
+and puts its sessions back outside any group. Groups are a setting of this server (`~/.convos/orchestrate/groups.json`).
+
 A row shows its results on one line, newest first: as many as fit, the selected one always among
 them, and `+N` for the rest. The right pane and Quick Look list them in the same order.
 
@@ -361,6 +371,7 @@ them, and `+N` for the rest. The right pane and Quick Look list them in the same
 |---|---|
 | `1`-`9`, `[` `]` | Switch session |
 | `⌥⇧↑` / `⌥⇧↓` | Move the session up / down the list (or drag it) |
+| `m` | Put the session in one of your groups, a new one, or none |
 | `j` `k`, `↑` `↓` | Select a row (from the session: the most relevant one) |
 | `⌘↑` / `⌘↓` | First current row (press again for the archive) / last row, following new rows |
 | `Esc` | Leave the row: back to the session, following new rows |
