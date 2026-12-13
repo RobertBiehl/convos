@@ -150,6 +150,12 @@ is invisible to the user unless it joins. Put this in its brief, with the orches
 `convos orchestrate join --title "ITS GOAL" --parent SESSION:ITEM`. It then shows as a child
 session under that row, with its own board.
 
+`convos orchestrate spawn PROMPT --on ITEM [--model M]` starts such a child for you, headless. To talk to
+a child, write into its session: `convos orchestrate -s CHILD say "TEXT"`. Its agent gets your words the way
+it gets the user's, and its answers land in your inbox. To switch a child's model or effort, use
+`convos orchestrate -s CHILD tune --model M [--effort E]` rather than replacing the child. A Claude Code child
+restarts on its own conversation and keeps its context: right away when idle, otherwise after its current turn.
+
 ## Worktrees
 
 Every project keeps its git worktrees in one place: `.claude/worktrees/NAME` in the repo's main checkout (the

@@ -75,6 +75,10 @@ def ident(ctx):
     sid = store.resolve(ctx.obj["session"])
     channels.record(sid)
     return sid
+def caller():
+    """The session whose agent runs this command; None from a shell outside any (the user's terminal)."""
+    try: return store.resolve()
+    except ValueError: return None
 def emit(ctx, kind, body="", **fields): return store.emit(ident(ctx), kind, ctx.obj["actor"], body, scope=ctx.obj["scope"], **fields)
 def text_arg(value): return sys.stdin.read() if value == "-" else value
 
@@ -169,10 +173,17 @@ def now(ctx: typer.Context, text: str = typer.Argument("", help="What you are do
 @cmd
 def say(ctx: typer.Context, text: str, on: str = typer.Option(None, "--on", help="Item thread; omit for the session chat"),
         reply: str = typer.Option(None, "--reply", help="Comment id you are answering")):
-    """Write in a chat thread: the session's top-level chat, or an item's thread."""
-    sid = ident(ctx)
+    """Write in a chat thread: the session's top-level chat, or an item's thread. With -s another session (your child, or your
+    parent), its agent receives the words like the user's, and answers in yours."""
+    sid, me = ident(ctx), caller()
+    by = me if me and me != sid else None
     target = on if on or not reply else store.load(sid)["comments"].get(reply, {}).get("target")
-    s, e = store.emit(sid, "comment", ctx.obj["actor"], text_arg(text), scope=ctx.obj["scope"], target=target or (ctx.obj["scope"] if not on and not reply else None), reply_to=reply)
+    s, e = store.emit(sid, "comment", ctx.obj["actor"], text_arg(text), scope=ctx.obj["scope"], target=target or (ctx.obj["scope"] if not on and not reply else None), reply_to=reply, **(dict(by=by) if by else {}))
+    if by:
+        from .server import request
+        try: how = f"; its agent gets it via {request('/api/act', dict(kind='deliver', session=sid))['channel'] or 'its next turn'}"
+        except (ValueError, OSError) as error: how = f"; it waits for its agent ({error})"
+        return report(ctx, dict(comment=e["comment"]), f"{e['comment']} posted on {sid} {e['target'] or 'session'}{how}")
     # agents recap their row updates in chat out of terminal habit; the board already flags each changed row unread
     note = "" if reply else "\nNot a reply: the user already sees every changed row as unread, so never recap row updates in chat. Use say to answer the user (--reply) or for what no row can hold."
     report(ctx, dict(comment=e["comment"]), f"{e['comment']} posted on {e['target'] or 'session'}{note}")
@@ -341,6 +352,20 @@ def spawn(ctx: typer.Context, prompt: str = typer.Argument(..., help="Starting p
     if on: store.load(sid)["items"][on]
     child = request("/api/spawn", dict(title=title, cwd=str(Path(cwd).resolve()), prompt=text_arg(prompt), provider=provider, model=model, effort=effort, skills=skill, permission=permission, parent=f"{sid}:{on}" if on else sid))["session"]
     out(ctx, dict(session=child), f"Started child session {child}. Watch it with: convos orchestrate -s {child} show")
+
+@cmd
+def tune(ctx: typer.Context, model: str = typer.Option(None, "--model", help="Default: the one it runs"), effort: str = typer.Option(None, "--effort", help="Default: the one it runs")):
+    """Switch a session's model or effort: -s your child session (or any below it), or your own. A Claude Code agent restarts on its
+    conversation for it (at once when idle, otherwise once its current turn ends), so it keeps its context; Codex and Muse take it
+    with their next turn. Needs the IDE server running."""
+    from .server import request
+    sid, me = ident(ctx), caller()
+    meta, up, chain = store.load(sid)["session"], sid, []
+    while up and up not in chain: (chain.append(up), up := (((store.peek(up) or store.empty())["session"] or {}).get("parent") or "").split(":")[0])
+    if me and me not in chain: raise ValueError(f"{sid} is not your session or one below it; tune only your own child sessions")
+    picked, level = model or meta["model"], effort or meta.get("effort")
+    r = request("/api/act", dict(kind="tune", session=sid, model=picked, effort=level))
+    out(ctx, r, f"{sid} unchanged" if r["applies"] == "unchanged" else f"{sid} switches to {picked}{f' ({level})' if level else ''}: {r['applies']}")
 
 @cmd(name="open")
 def open_(ctx: typer.Context, port: int = typer.Option(7311, "--port")):

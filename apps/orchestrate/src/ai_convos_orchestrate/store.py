@@ -58,7 +58,7 @@ def apply(s, e, body):
         if "status" in e["changes"]: item["history"].append(dict(status=e["changes"]["status"], actor=actor, at=at, why=e["changes"].get("why")))
     elif kind == "comment":
         if "wake" in e: s["items"][e["target"]].pop("wake", None)
-        s["comments"][e["comment"]] = dict(id=e["comment"], target=e["target"], reply_to=e["reply_to"], actor=actor, text=body, files=e.get("files", []), at=at, delivered=None if actor in ("user", "orchestrate") else at, notice=e.get("notice"))
+        s["comments"][e["comment"]] = dict(id=e["comment"], target=e["target"], reply_to=e["reply_to"], actor=actor, text=body, files=e.get("files", []), at=at, delivered=None if actor in ("user", "orchestrate") or e.get("by") else at, notice=e.get("notice"), by=e.get("by"))
     elif kind == "attach":
         s["attachments"][e["attachment"]] = dict(id=e["attachment"], target=e["target"], actor=actor, caption=body, at=at, replaces=e.get("replaces"), replaced_by=None, **e["file"])
         # a newer version of a result takes its place on the row; the old one stays reachable by its id
@@ -326,6 +326,11 @@ def describe(s, entry):
         return f"- {entry['id']} answered on {where}: {LEAD[entry['kind']]} {entry['text']!r} -> {', '.join(a['choices']) or '(no choice)'}{note}"
     if entry["type"] == "dismissed": return f"- {entry['id']} dismissed by the user on {where} without an answer: {LEAD[entry['kind']]} {entry['text']!r}. Do not wait for it; ask again only if you still need it"
     if entry["actor"] == "orchestrate": return f"- {entry['id']} orchestrate notice on {where}: {entry['text']}"
+    # another session's agent wrote here (a parent to its child, or back); the answer goes to that session, where its agent gets it
+    if by := entry.get("by"):
+        other, mine = (peek(by) or empty())["session"] or {}, s["session"]
+        rel = "your parent session" if (mine.get("parent") or "").split(":")[0] == by else "your child session" if (other.get("parent") or "").split(":")[0] == mine["id"] else "session"
+        return f"- {entry['id']} from {rel} {by} ({other.get('title')!r}) on {where}: {entry['text']!r}\n  answer in its session: convos orchestrate -s {by} say 'TEXT'"
     reply = f"convos orchestrate say{f' --on {t}' if t else ''} --reply {entry['id']} 'TEXT'"
     cid, sid = entry["id"], s["session"]["id"]
     images = "".join(f"\n  image: {local_file(sid, f, f'{cid}-{n+1}')}" for n, f in enumerate(entry.get("files", [])))
