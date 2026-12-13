@@ -287,6 +287,14 @@ def start(sid, text=None):
             return
         if text: send(sid, f"{preamble(sid, meta)}\n\n{text}" if first else text)
 
+def compact(sid):
+    """Compact a Claude Code agent's conversation now: its own /compact on its stdin, which it runs as a turn of its own. Only
+    between turns (a running turn would take it as words); a stopped agent is resumed for it."""
+    meta = store.load(sid)["session"]
+    if meta["origin"] != "gui" or meta["provider"] != "claude-code": raise ValueError("Only a Claude Code session started here can be compacted from orchestrate")
+    if busy(sid): raise Busy("A turn is running; compact once it ends")
+    start(sid, "/compact")
+
 def turn(sid, s, text):
     """One turn of a Codex or Muse agent: its own process, the prompt from a file, its output followed like Claude Code's."""
     meta, d = s["session"], store.sdir(sid)
