@@ -347,6 +347,35 @@ def test_context_fill_and_auto_compact_point(tmp_path, monkeypatch):
     assert transcripts.context(dict(provider="codex", provider_session="y", cwd=str(cwd))) == dict(used=90000, window=258400, compacts=220000)
 
 
+def test_usage_splits_each_limit_between_this_computers_sessions(tmp_path, monkeypatch):
+    """Usage: the account's limits as Anthropic reports them, each split between the Claude Code sessions that spent it in the
+    limit's window: requests weighted at price ratios and counted once, subagents to their session, a per-model limit to that
+    model's requests only, a transcript read on from where it ended."""
+    import time as clock, datetime as dt
+    projects = tmp_path / "conf" / "projects" / "-p"
+    (projects / "aaaa" / "subagents").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "conf"))
+    now = clock.time()
+    at = lambda ago: dt.datetime.fromtimestamp(now - ago, dt.timezone.utc).isoformat()
+    req = lambda rid, model, ago, out=0, read=0, hour=0: dict(type="assistant", requestId=rid, timestamp=at(ago), cwd="/w/app", message=dict(model=model, usage=dict(input_tokens=100, output_tokens=out, cache_read_input_tokens=read, cache_creation_input_tokens=hour, cache_creation=dict(ephemeral_1h_input_tokens=hour))))
+    lines = lambda *es: "".join(json.dumps(e) + "\n" for e in es)
+    # aaaa: 100 + 5*20 = 200 Opus-weighted (x5 = 1000), logged twice as Claude Code does; its subagent 1000 more on Haiku (x1)
+    (projects / "aaaa.jsonl").write_text(lines(req("r1", "claude-opus-5-5", 600, out=20), req("r1", "claude-opus-5-5", 600, out=20), req("old", "claude-opus-5-5", 6 * 3600, out=10**6)))
+    (projects / "aaaa" / "subagents" / "agent-1.jsonl").write_text(lines(req("r2", "claude-haiku-5-5", 300, read=9000)))
+    # bbbb: 100 + 0.1*5000 + 2*700 = 2000 Sonnet-weighted (x3 = 6000), the last line still being written
+    (projects / "bbbb.jsonl").write_text(lines(req("r3", "claude-sonnet-5-5", 60, read=5000, hour=700)) + '{"type":"assistant"')
+    reset = lambda ago: dt.datetime.fromtimestamp(now + ago, dt.timezone.utc).isoformat()
+    monkeypatch.setattr(transcripts, "LIMITS", dict(at=now + 1e6, busy=False, error=None, limits=[
+        dict(kind="session", group="session", scope=None, percent=40.0, resets=reset(3600)), dict(kind="weekly_scoped", group="weekly", scope="Sonnet", percent=10.0, resets=reset(86400)), dict(kind="monthly", group="monthly", scope=None, percent=3.0, resets=None)]))
+    monkeypatch.setattr(transcripts, "SPENT", {}); monkeypatch.setattr(transcripts, "USAGE", {})
+    five, week, other = transcripts.usage()["limits"]
+    assert five["sessions"] == [dict(session="bbbb", cwd="/w/app", share=0.75, points=30.0), dict(session="aaaa", cwd="/w/app", share=0.25, points=10.0)]
+    assert week["sessions"] == [dict(session="bbbb", cwd="/w/app", share=1.0, points=10.0)] and other["sessions"] == []
+    with (projects / "aaaa.jsonl").open("a") as f: f.write(lines(req("r4", "claude-opus-5-5", 30, out=1180)))  # 6000 x5 = 30000 more
+    monkeypatch.setattr(transcripts, "USAGE", {})
+    assert [(x["session"], x["share"]) for x in transcripts.usage()["limits"][0]["sessions"]] == [("aaaa", 0.8421), ("bbbb", 0.1579)]
+
+
 def test_compact_now_sends_claude_codes_own_slash_command_between_turns(tmp_path):
     """Compact now: /compact on a Claude Code agent's stdin as its own user message, refused mid-turn and for other agents."""
     import pytest
