@@ -22,6 +22,16 @@ def info_path(): return store.root()/"server.json"
 # the order you gave the session list; sessions you never moved follow it, oldest first
 def order_path(): return store.root()/"order.json"
 def order(): return json.loads(order_path().read_text()) if order_path().exists() else []
+# what the board shows, the same on every device: the context bar in the session list and in the session's panel, its tick where the
+# agent auto-compacts and its dotted one for idle compaction, the usage limits in the top bar (Anthropic is asked for them only while
+# this is on), and each session's estimated share of them. settings.json keeps what the user changed.
+SETTINGS = dict(list_context=False, panel_context=True, compact_mark=True, idle_mark=False, usage=True, usage_share=False)
+def settings_path(): return store.root()/"settings.json"
+def settings(): return {**SETTINGS, **(json.loads(settings_path().read_text()) if settings_path().exists() else {})}
+def set_settings(changes):
+    if not changes or not changes.keys() <= SETTINGS.keys() or not all(isinstance(v, bool) for v in changes.values()): raise ValueError(f"Settings are on or off: {', '.join(SETTINGS)}")
+    store.core.atomic_json(settings_path(), {k: v for k, v in {**settings(), **changes}.items() if v != SETTINGS[k]})
+    return settings()
 
 # the home network: off unless the user turns it on in the IDE, and then an HTTPS listener on the one address this computer uses
 # toward its router. Its link only pairs, one device within 15 minutes: that phone gets a device key of its own (the file keeps only
@@ -409,7 +419,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 f.seek(start)
                 data = f.read(end-start+1)
             return self.send(206, data, ctype, [*headers, ("Content-Range", f"bytes {start}-{end}/{size}")])
-        if path == "/api/meta": return self.send(200, dict(providers=runtime.providers(), home=str(Path.home()), image_limit=store.core.ATTACHMENT_LIMIT, body_limit=BODY_LIMIT, recent=sorted({store.peek(i)["session"]["cwd"] for i in store.session_ids() if store.peek(i)})[:30], order=order()))
+        if path == "/api/meta": return self.send(200, dict(providers=runtime.providers(), home=str(Path.home()), image_limit=store.core.ATTACHMENT_LIMIT, body_limit=BODY_LIMIT, recent=sorted({store.peek(i)["session"]["cwd"] for i in store.session_ids() if store.peek(i)})[:30], order=order(), settings=settings()))
         if path == "/api/skills": return self.send(200, skills(query.get("cwd"), query.get("provider") or "claude-code"))
         if path == "/api/dirs": return self.send(200, dirs(query.get("prefix", "")))
         if path == "/api/collab": return self.send(200, collab())
@@ -418,7 +428,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/network": return self.send(200, network(not self.lan))
         if path == "/api/logins": return self.send(200, dict(host=SERVER["host"], items=logins(query.get("status") == "1")))
         if path == "/api/credentials": return self.send(200, dict(account=getpass.getuser(), items=[dict(name=n, present=in_keychain(n), **m) for n, m in sorted(creds().items())]))
-        if path == "/api/usage": return self.send(200, transcripts.usage())
+        if path == "/api/usage": return self.send(200, transcripts.usage(c["usage_share"]) if (c := settings())["usage"] else dict(limits=[], error=None))
         if path == "/api/stream": return self.stream()
         self.send(404, {"error": "not found"})
 
@@ -433,15 +443,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally: SERVER["live"][who] -= 1
 
     def events(self):
-        seen, metas, beat, current, tick, sorted_as, spend = {}, {}, time.monotonic(), None, 0, None, None
+        seen, metas, beat, current, tick, sorted_as, spend, chosen = {}, {}, time.monotonic(), None, 0, None, None, None
         while True:
             events = []
             # a device's stream ends once the user disconnects it or turns the LAN off
             if tick % 4 == 0 and self.lan and not self.trusted(): return setattr(self, "close_connection", True)
             if tick % 4 == 0 and (v := version()) != current: (events.append(("version", v)), current := v)
             if (o := order()) != sorted_as: (events.append(("order", o)), sorted_as := o)
+            if tick % 4 == 0 and (c := settings()) != chosen: (events.append(("settings", c)), chosen := c)
             # the account's usage limits and each session's share of them, every 5s once they change (every second until they first arrive)
-            if tick % (20 if spend and spend["limits"] else 4) == 0 and (u := transcripts.usage()) != spend: (events.append(("usage", u)), spend := u)
+            if chosen["usage"] and tick % (20 if spend and spend["limits"] else 4) == 0 and (u := transcripts.usage(chosen["usage_share"])) != spend: (events.append(("usage", u)), spend := u)
             tick += 1
             for sid in store.session_ids():
                 try: mtime = (store.sdir(sid)/"view.json").stat().st_mtime_ns
@@ -470,6 +481,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/order":
                 store.core.atomic_json(order_path(), [i for i in body["order"] if re.fullmatch(r"o[0-9a-f]{11}", i)])
                 return self.send(200, dict(ok=True))
+            if path == "/api/settings": return self.send(200, set_settings(body))
             if path == "/api/convos/sync": return self.send(200, overview.start_sync(bool(body.get("local_only"))))
             # who may reach this server is decided at the computer, never from the network it would open to
             if path == "/api/network": return self.send(403, {"error": "Change the network setting on the computer itself"}) if self.lan else (set_network(body), self.send(200, network(True)))[1]
