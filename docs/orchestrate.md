@@ -329,6 +329,8 @@ The pane scrolls as one: the session opens at its newest chat, a row at its head
 conversation, not record (what lasts belongs in rows and results), so a thread shows its newest
 10 messages; **Show earlier** pages back, and following a link to an older comment reveals it.
 
+**Session names.** A session is named by its agent (`join --title`) or its first prompt. Double-click the name in the session panel, press `F2`, or use **Rename** (also on a phone) to give it your own: Enter or leaving the field saves, Esc keeps the old one. A name you gave stays when the agent joins again with another title.
+
 **Session order.** The list starts oldest first, with each child session under its parent. Drag a
 session to another place among its siblings, or move the open one with `⌥⇧↑` `⌥⇧↓`; `1`-`9` follow
 the list. Sessions you never moved come after the ones you did, oldest first. The order is a setting

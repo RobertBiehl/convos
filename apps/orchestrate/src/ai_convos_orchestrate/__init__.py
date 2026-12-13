@@ -89,7 +89,8 @@ def join(ctx: typer.Context, title: str = typer.Option(..., "--title", "-t", hel
     if provider_session and (sid := store.bindings().get(f"{provider}:{provider_session}")):
         s = store.load(sid)
         if s["closed"]: s = store.emit(sid, "reopen", ctx.obj["actor"])[0]
-        if s["session"]["title"] != title: s = store.emit(sid, "meta", ctx.obj["actor"], changes=dict(title=title))[0]
+        # a name the user gave the session in the IDE stays; the agent's title only follows while the user has given none
+        if s["session"]["title"] != title and not s["session"].get("named"): s = store.emit(sid, "meta", ctx.obj["actor"], changes=dict(title=title))[0]
         return out(ctx, dict(session=sid, joined=False), f"Already joined as {sid}.\n{board(s)}")
     inferred = transcripts.latest_model(dict(provider=provider, provider_session=provider_session)) if not model and provider == "antigravity" and provider_session else None
     meta = dict(id=(sid := store.new_id()), title=title, provider=provider, provider_session=provider_session, model=model or inferred or os.environ.get("ANTHROPIC_MODEL"), effort=os.environ.get("CLAUDE_EFFORT"), cwd=str(Path(cwd).resolve()), origin="joined", parent=parent, skills=[])

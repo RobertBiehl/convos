@@ -202,7 +202,7 @@ def version():
 
 def summary(s):
     meta, eff = s["session"], store.effective(s)
-    return dict(id=meta["id"], title=meta["title"], provider=meta["provider"], provider_session=meta.get("provider_session"), model=meta.get("model"), effort=meta.get("effort"), permission=meta.get("permission"), switching=runtime.switching(meta["id"], meta), agent=runtime.agent(meta["id"], meta), cwd=meta["cwd"], origin=meta["origin"], moved=meta.get("moved"), parent=meta.get("parent"), skills=meta.get("skills", []),
+    return dict(id=meta["id"], title=meta["title"], named=meta.get("named"), provider=meta["provider"], provider_session=meta.get("provider_session"), model=meta.get("model"), effort=meta.get("effort"), permission=meta.get("permission"), switching=runtime.switching(meta["id"], meta), agent=runtime.agent(meta["id"], meta), cwd=meta["cwd"], origin=meta["origin"], moved=meta.get("moved"), parent=meta.get("parent"), skills=meta.get("skills", []),
                 status=store.status(s), counts=dict(collections.Counter(eff.values())), items=len(s["items"]), asks=len(store.open_asks(s)), pending=len(store.pending(s)),
                 activity=s["activity"], runtime=s["runtime"], live=runtime.alive(meta["id"]) or channels.reachable(s), busy=runtime.busy(meta["id"]), closed=s["closed"], created=meta["created"], updated=s["updated"], seq=s["seq"], limit=transcripts.limit(meta), context=transcripts.context(meta), heard=len(transcripts.arrived(meta) or ()), unheard=runtime.unheard(meta["id"]), wake=channels.waking(meta),
                 why=next((x["why"] for x in sorted(s["items"].values(), key=lambda x: x["updated"], reverse=True) if x["status"] == "blocked" and x.get("why") and not x.get("archived")), None))
@@ -269,6 +269,9 @@ def act(body):
         if body.get("target"): store.mark_seen(sid, [body["target"]])
         background(runtime.deliver, sid)
         return dict(comment=e["comment"])
+    if kind == "rename":
+        if not 0 < len(title := " ".join(body["title"].split())) <= 200: raise ValueError("A session's name takes 1 to 200 characters")
+        return (store.emit(sid, "meta", "user", changes=dict(title=title, named=store.now())), dict(ok=True, title=title))[1]
     if kind == "answer":
         if store.load(sid)["asks"][body["ask"]]["kind"] == "secret": raise ValueError("Enter credentials in their card: the values go to the keychain, never to the agent")
         s, e = store.emit(sid, "answer", "user", body.get("text", "").strip(), ask=body["ask"], choices=body.get("choices", []))

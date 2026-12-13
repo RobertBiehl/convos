@@ -638,6 +638,7 @@ function commands() {
     { group: "Sessions", keys: ["r"], label: "Resume session", run: () => act({ kind: "resume" }, "Resuming…"), when: s && s.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" },
     { group: "Sessions", keys: ["x"], label: "Stop session", run: () => act({ kind: "stop" }, "Stopping…"), when: s && s.origin === "gui" && s.live },
     { group: "Sessions", keys: ["⇧", "R"], label: "Restart session on its conversation (applies an agent update)", run: restartSession, when: s && s.agent },
+    { group: "Sessions", keys: ["F2"], label: "Rename session (also a double-click on its name)", run: () => set({ renaming: s.id }), when: s },
     { group: "Sessions", keys: ["⇧", "X"], label: s?.closed ? "Reopen session" : "Close session (keeps its board)", run: () => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed"), when: s },
     { group: "Sessions", keys: ["."], label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: () => set({ closed: !S.closed }) },
     { group: "View", keys: [], label: "Credentials and logins: what agents' tools may use on this computer", run: () => set({ overlay: { kind: "credentials" } }) },
@@ -727,7 +728,7 @@ function onKey(e) {
     n: newSession, N: newSession,
     r: () => s?.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" && act({ kind: "resume" }, "Resuming…"), x: () => s?.origin === "gui" && s.live && act({ kind: "stop" }, "Stopping…"),
     X: () => s && act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed · its board stays here"), R: () => s?.agent && restartSession(),
-    p: () => s?.parent && go(s.parent.split(":")[0]), ".": () => set({ closed: !S.closed }),
+    p: () => s?.parent && go(s.parent.split(":")[0]), ".": () => set({ closed: !S.closed }), F2: () => s && set({ renaming: s.id }),
     L: toggleTheme, "?": () => set({ overlay: { kind: "help" } }), "/": () => set({ overlay: { kind: "palette" } }),
   };
   if (map[k]) { e.preventDefault(); map[k](); }
@@ -875,6 +876,13 @@ function MoveBox({ plan }) {
     <div class="btns"><button class="abtn primary" disabled=${busy} onClick=${go}>${busy ? "Moving…" : "Move it here"}</button><button class="abtn" disabled=${busy} onClick=${close}>Cancel</button></div></div>`;
 }
 
+// the session's name, edited in place: Enter or leaving the field saves, Esc keeps the old one
+function Title({ s }) {
+  if (S.renaming !== s.id) return html`<h2 onDblClick=${() => set({ renaming: s.id })} title=${s.named ? "Your name for it · double-click or F2 to rename" : "Double-click or F2 to rename"}>${s.title}</h2>`;
+  const save = (e) => { const t = e.currentTarget.value.trim(); if (e.currentTarget.dataset.done) return; e.currentTarget.dataset.done = 1; set({ renaming: null }); if (t && t !== s.title) act({ kind: "rename", session: s.id, title: t }, "Renamed"); };
+  const key = (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); save(e); } if (e.key === "Escape") { e.preventDefault(); e.currentTarget.dataset.done = 1; set({ renaming: null }); } };
+  return html`<input class="rename" aria-label="Session name" value=${s.title} maxLength="200" ref=${(el) => el && document.activeElement !== el && (el.focus(), el.select())} onKeyDown=${key} onBlur=${save} />`;
+}
 function SessionInfo({ s, d }) {
   const kids = childrenOf(s.id), counts = s.counts || {}, lim = limitOf(s);
   const runtime = s.origin === "gui" ? (s.live ? (s.busy ? "running a turn" : "live, idle") : (d.runtime?.state === "failed" ? `failed (exit ${d.runtime.code})` : d.runtime?.state === "idle" ? "ready · your next message starts a turn" : "stopped")) : s.provider === "codex" ? (s.wake?.startsWith("collab") ? `joined · run by ${s.wake}: a message asks collab for a turn` : s.wake === "daemon" ? "joined · a message wakes the thread through Codex's daemon" : s.live ? "joined · Codex running (messages arrive at its next turn)" : "joined · driven by codex exec (messages wait for its next turn)") : (s.live ? "joined · reachable" : "joined · offline (messages wait in its inbox)");
@@ -884,6 +892,7 @@ function SessionInfo({ s, d }) {
       ${s.agent ? html`<button class="abtn ${newer(s) ? "primary" : ""}" title=${newer(s) ? `Restart on its conversation into ${provName(s.provider)} ${s.agent.installed}` : "Start the agent again on its conversation"} onClick=${restartSession}>${K("⇧", "R")} ${newer(s) ? `Restart into ${s.agent.installed}` : "Restart"}</button>` : null}
       ${s.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" ? html`<button class="abtn" onClick=${() => act({ kind: "resume" }, "Resuming…")}>${K("r")} Resume</button>` : null}
       <button class="abtn" onClick=${() => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed")}>${K("⇧", "X")} ${s.closed ? "Reopen" : "Close"}</button>
+      <button class="abtn" title="Give the session a name of your own; an agent's later title no longer replaces it" onClick=${() => set({ renaming: s.id })}>${K("F2")} Rename</button>
       ${movable(s) ? html`<button class="abtn" title="End its terminal agent and continue the same conversation here, so restart, model and effort work on it" onClick=${() => planMove(s)}>Move into orchestrate</button>` : null}
     </div>
     ${S.moving?.id === s.id && movable(s) ? html`<${MoveBox} plan=${S.moving.plan} />` : null}
@@ -1186,7 +1195,7 @@ function Detail({ s, d }) {
     return html`<aside class="detail" onDragOver=${dropOver} onDragLeave=${dropLeave} onDrop=${(e) => dropOn(e, `${s.id}:`)}>
       ${S.drop ? html`<div class="dropzone">Drop images to attach them to a message in the session chat</div>` : null}
       <div class="dscroll" onScroll=${onScroll}>
-        <div class="dhead"><div class="lbl">Session · ${s.moved ? `joined ${ago(s.created)}, moved here from its terminal ${ago(s.moved)}` : `${s.origin === "gui" ? "started here" : "joined"} · ${ago(s.created)}`}<span style="margin-left:auto"><${Hot} k=${["j", "k"]}>pick a row<//></span></div><h2>${s.title}</h2>
+        <div class="dhead"><div class="lbl">Session · ${s.moved ? `joined ${ago(s.created)}, moved here from its terminal ${ago(s.moved)}` : `${s.origin === "gui" ? "started here" : "joined"} · ${ago(s.created)}`}<span style="margin-left:auto"><${Hot} k=${["j", "k"]}>pick a row<//></span></div><${Title} s=${s} />
           <${SessionInfo} s=${s} d=${d} /></div>
         ${d.prompt ? html`<section class="dsec"><h5>Starting prompt</h5><div class="bub" style="padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--panel2)"><${Md} text=${d.prompt} /></div></section>` : null}
         ${asks.length ? html`<section class="dsec"><h5>Questions</h5><${Questions} list=${asks} d=${d} /></section>` : null}

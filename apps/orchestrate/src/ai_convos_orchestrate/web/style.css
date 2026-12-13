@@ -770,3 +770,5 @@ button.badge { cursor: pointer; }
 .whyline.s-skipped { background: color-mix(in srgb, var(--skipped) 10%, transparent); border: 1px solid color-mix(in srgb, var(--skipped) 30%, transparent); }
 .side .sub .why { color: var(--blocked); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qcard.action .qh { color: var(--input); }
+input.rename { font: 650 15px/1.35 var(--sans); color: var(--text); background: var(--panel); border: 1px solid var(--input); border-radius: 8px; padding: 3px 8px; margin: -4px 0 -4px -9px; width: calc(100% + 9px); outline: none; }
+@media (max-width: 860px) { input.rename { font-size: 17px; } }
