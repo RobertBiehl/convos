@@ -5,7 +5,7 @@ Claude Code keeps projects/*/SESSION.jsonl under its config dir; Codex keeps ses
 For limits the latest turn decides: a session stays interrupted until it replies again. A transcript is read again only
 when it changes, and how far its words were read is kept in heard.json, so a restarted server does not read gigabytes again.
 """
-import datetime as dt, functools, json, os, re, threading, time, zoneinfo
+import datetime as dt, functools, json, os, re, subprocess, sys, threading, time, urllib.request, zoneinfo
 from pathlib import Path
 from . import store
 
@@ -273,3 +273,77 @@ def context(meta):
     compacts None when auto-compaction is off or unknown), for Claude Code also {idle, idle_after, at} (idle None when idle
     compaction is off), or None when its transcript does not say."""
     return fresh(CONTEXT, meta, lambda path: CONTEXTS[meta["provider"]](path, meta["cwd"])) if meta["provider"] in CONTEXTS else None
+
+# ---------------------------------------------------------------- usage limits, and what each session spent of them
+# Anthropic reports how full each usage limit of the account is (the request Claude Code's /usage makes), never who filled it.
+# Every request in a Claude Code transcript is weighed at Anthropic's price ratios, in input tokens of the cheapest family:
+# output 5x, cache reads 0.1x, cache writes 1.25x (5 minutes) or 2x (an hour); Opus (and any newer family) 5x, Sonnet 3x,
+# Haiku 1x. How limits count is not published, so the weights only split a limit's real percentage between this computer's
+# sessions; use on claude.ai or other computers is in the percentage and in no session.
+FAMILY = dict(sonnet=3, haiku=1)
+SPAN = dict(session=5*3600, daily=86400, weekly=7*86400)  # a limit's window by its group, ending at its reset
+LIMITS, SPENT, USAGE, SCAN = dict(at=0, busy=False, limits=None, error=None), {}, {}, threading.Lock()
+
+def weight(model, u):
+    hour, write = (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens", 0), u.get("cache_creation_input_tokens", 0)
+    return next((w for k, w in FAMILY.items() if k in model), 5)*(u.get("input_tokens", 0)+5*u.get("output_tokens", 0)+u.get("cache_read_input_tokens", 0)/10+2*hour+1.25*(write-hour))
+
+def login():
+    """Claude Code's own sign-in: its credentials file, or on macOS its keychain item."""
+    try: return json.loads((Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()/".credentials.json").read_text())["claudeAiOauth"]["accessToken"]
+    except (OSError, ValueError, KeyError): pass
+    if sys.platform != "darwin": return None
+    try: return json.loads(subprocess.run(["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"], capture_output=True, text=True, timeout=10).stdout)["claudeAiOauth"]["accessToken"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError): return None
+
+def fetch_limits():
+    try:
+        if not (token := login()): raise ValueError("Not signed in to Claude Code on this computer")
+        req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={"Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20", "User-Agent": "convos-orchestrate"})
+        data = json.load(urllib.request.urlopen(req, timeout=20))
+        rows = data.get("limits") or [dict(kind=k, group=g, percent=v["utilization"], resets_at=v["resets_at"]) for k, g, f in (("session", "session", "five_hour"), ("weekly_all", "weekly", "seven_day")) if (v := data.get(f))]
+        LIMITS.update(limits=[dict(kind=r["kind"], group=r["group"], scope=r.get("scope"), percent=r.get("percent_precise", r["percent"]), resets=r["resets_at"]) for r in rows], error=None)
+    except (OSError, ValueError, KeyError, TypeError) as error: LIMITS.update(error=str(error))
+    finally: LIMITS.update(at=time.time(), busy=False)
+
+def spent(path, since):
+    """Each request in a Claude Code transcript since a time: {request id: (unix time, model, weight)}, read on from where the
+    last read ended, and the session's folder."""
+    offset, cwd, seen = SPENT.get(path, (0, None, {}))
+    if (size := path.stat().st_size) < offset: offset, cwd, seen = 0, None, {}
+    with path.open("rb") as f:
+        f.seek(offset)
+        data = f.read(size-offset)
+    end = data.rfind(b"\n")+1  # a line still being written is read with the rest next time
+    for line in data[:end].splitlines():
+        if b'"usage"' in line and (e := entry(line)) and e.get("type") == "assistant" and (m := e.get("message") or {}).get("model", "<synthetic>") != "<synthetic>" and m.get("usage"):
+            seen[e.get("requestId") or m.get("id")], cwd = (stamp(e["timestamp"]).timestamp(), m["model"], weight(m["model"], m["usage"])), cwd or e.get("cwd")
+    SPENT[path] = (offset+end, cwd, {k: v for k, v in seen.items() if v[0] >= since})
+    return SPENT[path]
+
+def usage():
+    """The account's usage limits as Anthropic reports them (asked at most once a minute, off this thread), each with what every
+    Claude Code session on this computer spent of it: {limits: [{kind, group, scope, percent, resets, sessions: [{session,
+    cwd, share, points}]}], error}. A session's points are its weighted share of this computer's requests in the limit's window
+    (that model family's alone for a per-model limit) times the limit's percentage; subagents count to their session."""
+    if time.time()-LIMITS["at"] > 60 and not LIMITS["busy"]:
+        LIMITS["busy"] = True
+        threading.Thread(target=fetch_limits, daemon=True, name="orchestrate-usage").start()
+    with SCAN:
+        if USAGE.get("key") == (LIMITS["at"], int(time.time()/5)): return USAGE["value"]
+        windows = [(l, dt.datetime.fromisoformat(l["resets"]).timestamp()-SPAN[l["group"]] if l["resets"] and l["group"] in SPAN else None) for l in LIMITS["limits"] or []]
+        since, root = min([s for _, s in windows if s] or [time.time()]), Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()/"projects"
+        def mtime(p):
+            try: return p.stat().st_mtime
+            except OSError: return 0
+        files = [(p, spent(p, since)) for p in [*root.glob("*/*.jsonl"), *root.glob("*/*/subagents/*.jsonl")] if mtime(p) >= since]
+        def split(l, start):
+            fam = next((k for k in (*FAMILY, "opus", "fable") if k in str(l["scope"] or "").lower()), None)
+            per = {}
+            for p, (_, cwd, reqs) in files:
+                sid = p.parent.parent.name if p.parent.name == "subagents" else p.stem
+                per[sid] = (per.get(sid, (0, None))[0]+sum(w for t, model, w in reqs.values() if t >= start and (not fam or fam in model)), per.get(sid, (0, None))[1] or cwd)
+            total = sum(w for w, _ in per.values())
+            return sorted([dict(session=sid, cwd=cwd, share=round(w/total, 4), points=round(w/total*l["percent"], 1)) for sid, (w, cwd) in per.items() if w], key=lambda x: -x["share"])
+        USAGE.update(key=(LIMITS["at"], int(time.time()/5)), value=dict(error=LIMITS["error"], limits=[dict(l, sessions=split(l, start) if start else []) for l, start in windows]))
+        return USAGE["value"]

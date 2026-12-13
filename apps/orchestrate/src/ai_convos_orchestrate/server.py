@@ -418,6 +418,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/network": return self.send(200, network(not self.lan))
         if path == "/api/logins": return self.send(200, dict(host=SERVER["host"], items=logins(query.get("status") == "1")))
         if path == "/api/credentials": return self.send(200, dict(account=getpass.getuser(), items=[dict(name=n, present=in_keychain(n), **m) for n, m in sorted(creds().items())]))
+        if path == "/api/usage": return self.send(200, transcripts.usage())
         if path == "/api/stream": return self.stream()
         self.send(404, {"error": "not found"})
 
@@ -432,13 +433,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally: SERVER["live"][who] -= 1
 
     def events(self):
-        seen, metas, beat, current, tick, sorted_as = {}, {}, time.monotonic(), None, 0, None
+        seen, metas, beat, current, tick, sorted_as, spend = {}, {}, time.monotonic(), None, 0, None, None
         while True:
             events = []
             # a device's stream ends once the user disconnects it or turns the LAN off
             if tick % 4 == 0 and self.lan and not self.trusted(): return setattr(self, "close_connection", True)
             if tick % 4 == 0 and (v := version()) != current: (events.append(("version", v)), current := v)
             if (o := order()) != sorted_as: (events.append(("order", o)), sorted_as := o)
+            # the account's usage limits and each session's share of them, every 5s once they change (every second until they first arrive)
+            if tick % (20 if spend and spend["limits"] else 4) == 0 and (u := transcripts.usage()) != spend: (events.append(("usage", u)), spend := u)
             tick += 1
             for sid in store.session_ids():
                 try: mtime = (store.sdir(sid)/"view.json").stat().st_mtime_ns
