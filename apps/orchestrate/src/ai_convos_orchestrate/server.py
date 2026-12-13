@@ -5,7 +5,7 @@ the launch URL), a loopback Host header, and, for writes, a custom header no cro
 The user can turn on a second listener on this computer's home-network IPv4 address (a phone on the
 same Wi-Fi): it has its own token, answers private addresses only, and cannot change the network setting.
 """
-import base64, collections, faulthandler, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, webbrowser
+import base64, collections, faulthandler, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, shlex, shutil, signal, socket, subprocess, sys, threading, time, urllib.parse, webbrowser
 from pathlib import Path
 from . import store, runtime, channels, overview, transcripts
 
@@ -404,16 +404,32 @@ def notify_parent(s, state):
     background(runtime.deliver, psid)
 
 def start_result(sid, a):
-    """Start what an agent attached for the user: an app (or file) with macOS open, a command in a new Terminal window, run by
-    the user's shell in the folder it was attached from. A .command file needs no permission to control Terminal."""
+    """Start what an agent attached for the user: an app (or file) with open (xdg-open on Linux), a command in a new terminal
+    window, run by the user's shell in the folder it was attached from. On macOS a .command file needs no permission to control
+    Terminal; on Linux the script goes straight to a terminal emulator, since xdg-open would hand it to a text editor."""
     if a["kind"] != "app": raise ValueError(f"{a['id']} is not an app or command")
     if a["path"] and not Path(a["path"]).exists(): raise ValueError(f"{a['path']} no longer exists")
+    shell = os.environ.get("SHELL", "/bin/zsh")
     if not a["path"]:
         store.core.secure_dir((path := store.sdir(sid)/"launch"/f"{a['id']}.command").parent)
-        path.write_text(f"#!{os.environ.get('SHELL', '/bin/zsh')} -il\ncd {shlex.quote(a['cwd'])} && {a['run']}\n")
+        # macOS Terminal keeps the window after the command ends; a Linux terminal closes it, so hand over to an interactive shell
+        tail = "" if sys.platform == "darwin" else f"exec {shlex.quote(shell)} -i\n"
+        path.write_text(f"#!{shell} -il\ncd {shlex.quote(a['cwd'])} && {a['run']}\n{tail}")
         path.chmod(0o700)
-    if (done := subprocess.run(["open", a["path"] or str(path)], capture_output=True, text=True, timeout=30)).returncode: raise ValueError(f"open failed: {done.stderr.strip()}")
+    if not a["path"] and sys.platform != "darwin":
+        # xdg-open hands a script to its text editor, so start it in a terminal instead
+        if not (argv := linux_terminal(str(path))): raise ValueError("No terminal emulator found (tried xdg-terminal-exec, x-terminal-emulator, gnome-terminal, konsole, xterm)")
+        subprocess.Popen(argv, cwd=a["cwd"] if Path(a["cwd"]).is_dir() else None, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    if (done := subprocess.run([opener, a["path"] or str(path)], capture_output=True, text=True, timeout=30)).returncode: raise ValueError(f"{opener} failed: {done.stderr.strip()}")
     return True
+
+def linux_terminal(script):
+    """The command line that runs script in a new terminal window, from the first terminal emulator installed."""
+    for name, *flags in (["xdg-terminal-exec"], ["x-terminal-emulator", "-e"], ["gnome-terminal", "--"], ["konsole", "-e"], ["xterm", "-e"]):
+        if exe := shutil.which(name): return [exe, *flags, script]
+    return None
 
 NUDGED = set()
 
