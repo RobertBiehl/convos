@@ -1,5 +1,5 @@
 // Convos Orchestrate: keyboard-first agentic IDE. Preact + htm, no build step.
-import { html, render, useState, useEffect, useRef, useLayoutEffect } from "/vendor/preact-htm.js";
+import { html, render, useState, useEffect, useRef, useLayoutEffect, useMemo } from "/vendor/preact-htm.js";
 
 // ---------------------------------------------------------------- state
 const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem("orch." + k)); localStorage.setItem("orch." + k, JSON.stringify(v)); } catch { return null; } };
@@ -356,6 +356,34 @@ const lookup = (d) => looked.get(d) || looked.set(d, {
 const resultsFor = (d, target) => lookup(d).results.get(target || null) || [];
 const blobUrl = (a) => a.src || `/api/blob/${a.hash}?mime=${encodeURIComponent(a.mime || "")}&name=${encodeURIComponent(a.name)}`;
 // agents often write JSON on one line; it reads indented, or as written when it does not parse
+// CSV and TSV results read as tables. Quotes, doubled quotes, CRLF, newlines inside quotes and a BOM follow RFC 4180 (a stray quote
+// stays literal); the separator is the one of , ; tab that splits the opening rows into the most columns consistently. Cells stay
+// literal text: no formula is evaluated and no HTML rendered. Past 2 MB only the start is read; the file itself stays one download away.
+const TABLE_CAP = 2 << 20, isTable = (a) => a?.kind === "text" && (/^text\/(csv|tab-separated-values)/.test(a.mime || "") || /\.(csv|tsv)$/i.test(a.name || ""));
+const partial = (a) => isTable(a) && a.size > TABLE_CAP;
+const textOf = (a) => fetch(blobUrl(a), partial(a) ? { headers: { Range: `bytes=0-${TABLE_CAP - 1}` } } : {}).then((r) => r.text());
+function parseCsv(t, sep, limit = Infinity) {
+  const x = sep === "\t" ? "\\t" : sep, re = new RegExp(`("(?:[^"]|"")*"|[^${x}\\r\\n]*)(${x}|\\r?\\n|$)`, "y"), rows = [[]];
+  re.lastIndex = t.charCodeAt(0) === 0xfeff ? 1 : 0;
+  for (let m; rows.length <= limit && (m = re.exec(t));) {
+    rows[rows.length - 1].push(m[1][0] === '"' && m[1].length > 1 && m[1].endsWith('"') ? m[1].slice(1, -1).replace(/""/g, '"') : m[1]);
+    if (!m[0]) break;
+    if (m[2] !== sep) rows.push([]);
+  }
+  while (rows.length && rows[rows.length - 1].length <= 1 && !rows[rows.length - 1][0]) rows.pop();
+  return rows.slice(0, limit);
+}
+const sepOf = (a, t) => /tab-separated|\.tsv$/i.test(`${a.mime} ${a.name}`) ? "\t" : [",", ";", "\t"].map((sep) => { const r = parseCsv(t.slice(0, 1 << 16), sep, 20), n = r[0]?.length || 0; return [sep, n > 1 ? r.filter((x) => x.length === n).length * n : 0]; }).reduce((b, c) => c[1] > b[1] ? c : b)[0];
+const NUMERIC = /^[-+(]?[\d\s.,'\u2019]*\d[\d\s.,'\u2019]*%?\)?$/;
+function Table({ a, text, max = 1000, rows: shown = max }) {
+  const parsed = useMemo(() => parseCsv(text, sepOf(a, text), max + 2), [text]), cut = partial(a) ? parsed.slice(0, -1) : parsed;
+  const [head = [], ...body] = cut, more = body.length > max || partial(a), width = Math.max(head.length, ...body.slice(0, shown).map((r) => r.length));
+  const cols = [...Array(width).keys()], right = cols.map((c) => body.some((r) => r[c]) && body.every((r) => !r[c] || NUMERIC.test(r[c])));
+  const count = more ? `over ${Math.min(body.length, max).toLocaleString()} rows` : `${body.length.toLocaleString()} ${body.length === 1 ? "row" : "rows"}`;
+  return html`<div class="sheet"><div class="scroll"><table><thead><tr>${cols.map((c) => html`<th class=${right[c] ? "num" : ""}>${head[c] ?? ""}</th>`)}</tr></thead>
+    <tbody>${body.slice(0, shown).map((r, k) => html`<tr key=${k}>${cols.map((c) => html`<td class=${right[c] ? "num" : ""}>${r[c] ?? ""}</td>`)}</tr>`)}</tbody></table></div>
+    <div class="sfoot">${width} ${width === 1 ? "column" : "columns"} · ${count}${shown < Math.min(body.length, max) ? ` · ${shown} shown, open it for the rest` : more ? ` · the first ${Math.min(body.length, max).toLocaleString()} shown; download the file for all` : ""}</div></div>`;
+}
 const readable = (a, t) => { if (t === null || !/json/.test(a.mime || "")) return t; try { return JSON.stringify(JSON.parse(t), null, 2); } catch { return t; } };
 // outside a secure context (a page served over plain HTTP from another address) there is no clipboard API: selection copy still works
 const copyText = (t) => (navigator.clipboard ? navigator.clipboard.writeText(t) : new Promise((ok, no) => { const a = Object.assign(document.createElement("textarea"), { value: t }); document.body.append(a); a.select(); const done = document.execCommand("copy"); a.remove(); done ? ok() : no(new Error("This browser does not allow copying here")); })).then(() => toast("Copied"), fail);
@@ -1037,10 +1065,10 @@ function Board({ s, d }) {
 
 function Result({ a, target, i, on }) {
   const [text, setText] = useState(null);
-  useEffect(() => { if (a.kind === "markdown" || a.kind === "text") fetch(blobUrl(a)).then((r) => r.text()).then(setText).catch(() => setText("(unavailable)")); }, [a.hash]);
+  useEffect(() => { if (a.kind === "markdown" || a.kind === "text") textOf(a).then(setText).catch(() => setText("(unavailable)")); }, [a.hash]);
   if (a.kind === "app") return html`<button class="res app ${on ? "focus" : ""}" title=${appTitle(a)} onClick=${() => launchApp(a)}><div class="thumb">${G.play}${remote() ? html`<small>${onHost().trim()}</small>` : null}</div><div class="cap">${a.caption || a.name}</div></button>`;
   if (a.kind === "link") return html`<a class="res ${on ? "focus" : ""}" href=${a.url} target="_blank" rel="noopener noreferrer"><div class="thumb">${G.link}</div><div class="cap" title=${a.url}>${a.caption || a.name}</div></a>`;
-  if (a.kind === "markdown" || a.kind === "text") return html`<div class="res wide ${on ? "focus" : ""}"><div class="cap" style="display:flex;gap:6px;cursor:pointer" onClick=${() => openResult(target, i)}>${a.name}${a.caption ? html`<span class="ell" style="color:var(--faint)">· ${a.caption}</span>` : null}${text !== null ? html`<button class="copy" title="Copy its contents" onClick=${(e) => { e.stopPropagation(); copyText(readable(a, text)); }}>Copy</button>` : null}</div><div class="mdbox">${text === null ? "…" : a.kind === "markdown" ? html`<${Md} text=${text} />` : html`<pre style="margin:0;white-space:pre-wrap;font:11.5px var(--mono)">${readable(a, text)}</pre>`}</div></div>`;
+  if (a.kind === "markdown" || a.kind === "text") return html`<div class="res wide ${on ? "focus" : ""}"><div class="cap" style="display:flex;gap:6px;cursor:pointer" onClick=${() => openResult(target, i)}>${a.name}${a.caption ? html`<span class="ell" style="color:var(--faint)">· ${a.caption}</span>` : null}${text !== null && !partial(a) ? html`<button class="copy" title="Copy its contents" onClick=${(e) => { e.stopPropagation(); copyText(readable(a, text)); }}>Copy</button>` : null}</div><div class="mdbox">${text === null ? "…" : a.kind === "markdown" ? html`<${Md} text=${text} />` : isTable(a) ? html`<${Table} a=${a} text=${text} rows=${5} />` : html`<pre style="margin:0;white-space:pre-wrap;font:11.5px var(--mono)">${readable(a, text)}</pre>`}</div></div>`;
   return html`<button class="res ${on ? "focus" : ""}" onClick=${() => openResult(target, i)}><div class="thumb">${thumbOf(a, a.name)}</div><div class="cap" title=${a.name}>${a.caption || a.name}</div></button>`;
 }
 function Results({ d, target }) {
@@ -1397,8 +1425,8 @@ function Look() {
   const step = (n) => own ? set({ overlay: { ...o, i: Math.max(0, Math.min(list.length - 1, o.i + n)) } }) : moveResult(n), row = (n) => own || move(n), pick = (n) => own ? set({ overlay: { ...o, i: n } }) : (S.res[resKey(it?.id)] = n, paint());
   const [text, setText] = useState(null), zoom = useRef(null);
   useEffect(() => { if (it && !own) markSeen([it.id]); }, [it?.id]);
-  useEffect(() => { setText(null); if (a && (a.kind === "markdown" || a.kind === "text")) fetch(blobUrl(a)).then((r) => r.text()).then(setText).catch(() => setText("(unavailable)")); }, [a?.id]);
-  const copyable = text !== null && (a?.kind === "markdown" || a?.kind === "text"), copy = () => copyText(readable(a, text));
+  useEffect(() => { setText(null); if (a && (a.kind === "markdown" || a.kind === "text")) textOf(a).then(setText).catch(() => setText("(unavailable)")); }, [a?.id]);
+  const copyable = text !== null && (a?.kind === "markdown" || a?.kind === "text") && !partial(a), copy = () => copyText(readable(a, text));
   useKeys((e) => {
     const k = e.key, z = zoom.current;
     // c copies the whole result; with text selected, ⌘C copies just that as usual, and without, all of it
@@ -1425,6 +1453,7 @@ function Look() {
         : a.kind === "link" ? html`<div class="doc" style="height:auto"><div style="color:var(--faint);margin-bottom:6px">${linkLabel(a.url)}</div><h2 style="margin:0 0 10px">${a.caption || a.name}</h2><a href=${a.url} target="_blank" rel="noopener noreferrer" style="word-break:break-all">${a.url}</a><p style="color:var(--faint);margin-top:14px">${K("↵")} opens it in your browser.</p></div>`
         : a.kind === "app" ? html`<div class="doc" style="height:auto"><h2 style="margin:0 0 10px">${a.caption || a.name}</h2><pre style="white-space:pre-wrap;font:12px var(--mono)">${appTitle(a)}</pre><button class="abtn primary" onClick=${() => launchApp(a)}>${a.run ? "Run" : "Open"}</button><p style="color:var(--faint);margin-top:14px">${K("↵")} ${a.run ? `runs it in a new Terminal window${onHost()}` : `opens it${onHost() || " on this Mac"}`}.</p></div>`
         : a.kind === "markdown" ? html`<div class="doc">${text === null ? "…" : html`<${Md} text=${text} />`}</div>`
+        : a.kind === "text" && isTable(a) ? html`<div class="doc wide">${text === null ? "…" : html`<${Table} a=${a} text=${text} />`}<p class="dl"><a href=${blobUrl(a)} download=${a.name}>Download ${a.name}</a></p></div>`
         : a.kind === "text" ? html`<div class="doc"><pre style="white-space:pre-wrap;font:12px var(--mono)">${readable(a, text)}</pre></div>`
         : html`<div class="doc" style="height:auto"><h2 style="margin:0 0 10px">${a.name}</h2><a href=${blobUrl(a)} download=${a.name}>Download</a></div>`}
     </div>
