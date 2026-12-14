@@ -158,11 +158,22 @@ The key identifies this arm only. It confers no additional permissions.
 A repeated or superseded signal reports queued=false. No payload, network
 listener, polling command or executable is stored. The producer owns detection.
 
-Finishing the row, archiving its tree or closing the session cancels untriggered
-requests. Stopping a process alone leaves its board open. Once triggered, a
+Finishing the row or archiving its tree cancels untriggered requests. Closing the
+session suspends them, and its output (a toast on the board) names them, with the owner
+actions it leaves open. Reopening never fires one late: a follow-up whose time passed
+while the session was closed is reported *missed*, on its row and in the agent's board
+check, until the agent sets a new one or clears it (`--wake none`). Those still ahead
+stay suspended until restored: **Restore** on the row, or `set i3 --wake restore`.
+Stopping a process alone leaves its board open. Once triggered, a
 regular Orchestrate notice is in the archive and follows existing delivery rules.
 The IDE must be running to push it. Unreachable sessions can read their inbox.
 A notice is a reason to check again and carries no user authorization.
+
+An owner action can carry a deadline: `need "Cancel the trial" --on i3 --expires 18:00`
+(45m, 2h, a clock time, or an ISO time with offset). If it is still open then, the IDE
+server closes it as *expired*, in a closed session too and without a turn of the agent,
+and leaves the agent a notice on the row. An expired action cannot be marked Done, and
+neither closing nor reopening brings it back; its card shows the deadline until then.
 
 ## Delivery to sessions
 

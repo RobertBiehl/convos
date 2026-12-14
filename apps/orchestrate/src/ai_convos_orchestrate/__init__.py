@@ -125,13 +125,14 @@ def add(ctx: typer.Context, title: str, description: str = typer.Option("", "--d
 @cmd(name="set")
 def set_(ctx: typer.Context, item: str, status: str = typer.Option(None, "--status"), title: str = typer.Option(None, "--title"),
         description: str = typer.Option(None, "--description", "-d", help="Markdown; '-' reads stdin"),
-        wake: str = typer.Option(None, "--wake", help="One follow-up on an open row: 45m, 2h, ISO time with offset, event, or none"),
+        wake: str = typer.Option(None, "--wake", help="One follow-up on an open row: 45m, 2h, ISO time with offset, event, none, or restore (the one a close suspended)"),
         eta: str = typer.Option(None, "--eta", help="When you expect it done: 45m, 2h, 18:30, an ISO time; 'none' clears"),
         why: str = typer.Option(None, "--why", help="Why it is blocked, failed, or skipped: what it waits for, and on whom")):
     """Change an item's status, title, ETA, reason, or description."""
     changes = {k: v for k, v in dict(status=status, title=title, why=why and why.strip()).items() if v} | ({"eta": eta_at(eta)} if eta is not None else {})
     if wake is not None:
         if wake == "event": changes["wake"] = {"key": store.new_id()}
+        elif wake == "restore": changes["wake"] = store.restorable(store.load(ident(ctx)), item)
         elif wake == "none": changes["wake"] = None
         else:
             if not re.fullmatch(r"(?:[0-9]{1,4}h)?(?:[0-9]{1,4}m)?", wake) and datetime.fromisoformat(wake).tzinfo is None: raise ValueError("Give an explicit time zone for --wake")
@@ -143,7 +144,8 @@ def set_(ctx: typer.Context, item: str, status: str = typer.Option(None, "--stat
     if now:
         # a new status drops the old reason, so a reason given with it stays even when it repeats the old one
         moved = changes.get("status", now["status"]) != now["status"]
-        changes, description = {k: v for k, v in changes.items() if now.get(k) != v or k == "why" and moved}, None if description is None or now["description"] == body else description
+        # --wake none also settles a follow-up the close suspended or the reopen found missed, though no wake is set
+        changes, description = {k: v for k, v in changes.items() if now.get(k) != v or k == "why" and moved or k == "wake" and (now.get("suspended") or now.get("missed"))}, None if description is None or now["description"] == body else description
     if now and not changes and description is None: return report(ctx, dict(item=item, changes={}), f"{item} [{now['status']}] {now['title']} (unchanged)")
     s, e = emit(ctx, "update", body, item=item, changes=changes, description=description is not None)
     x = s["items"][item]
@@ -183,7 +185,7 @@ def say(ctx: typer.Context, text: str, on: str = typer.Option(None, "--on", help
         from .server import request
         try: how = f"; its agent gets it via {request('/api/act', dict(kind='deliver', session=sid))['channel'] or 'its next turn'}"
         except (ValueError, OSError) as error: how = f"; it waits for its agent ({error})"
-        return report(ctx, dict(comment=e["comment"]), f"{e['comment']} posted on {sid} {e['target'] or 'session'}{how}")
+        return out(ctx, dict(comment=e["comment"]), f"{e['comment']} posted on {sid} {e['target'] or 'session'}{how}")
     # agents recap their row updates in chat out of terminal habit; the board already flags each changed row unread
     note = "" if reply else "\nNot a reply: the user already sees every changed row as unread, so never recap row updates in chat. Use say to answer the user (--reply) or for what no row can hold."
     report(ctx, dict(comment=e["comment"]), f"{e['comment']} posted on {e['target'] or 'session'}{note}")
@@ -238,9 +240,13 @@ def ask(ctx: typer.Context, question: str, option: list[str] = typer.Option([], 
 
 @cmd
 def need(ctx: typer.Context, action: str = typer.Argument(..., help="What the user has to do, as an instruction to them"), on: str = typer.Option(None, "--on"),
-         detail: str = typer.Option("", "--detail", help="Markdown: how to do it, where things are"), wait: float = typer.Option(0, "--wait", help="Block up to SECONDS for the user")):
-    """Ask the user to do something only they can (run a test on their machines, sign in, approve). The item shows 'needs you' until they mark it Done or Can't."""
-    pose(ctx, "action", action, store.NEEDED, False, on, detail, wait)
+         detail: str = typer.Option("", "--detail", help="Markdown: how to do it, where things are"), wait: float = typer.Option(0, "--wait", help="Block up to SECONDS for the user"),
+         expires: str = typer.Option(None, "--expires", help="When it stops mattering (a deadline): 45m, 2h, 18:30, or an ISO time with offset")):
+    """Ask the user to do something only they can (run a test on their machines, sign in, approve). The item shows 'needs you' until they
+    mark it Done or Can't. With --expires, orchestrate closes it at that time if it is still open (no turn of yours needed; a closed session
+    too) and tells you; it never comes back."""
+    if expires and (not (at := eta_at(expires)) or at <= store.now()): raise ValueError("Choose a future time for --expires")
+    pose(ctx, "action", action, store.NEEDED, False, on, detail, wait, expires=expires and at)
 
 @cmd(name="need-secret")
 def need_secret(ctx: typer.Context, names: list[str] = typer.Argument(..., help="Keychain service names, e.g. letterxpress-api-username letterxpress-api-key"),
@@ -295,9 +301,9 @@ def redact(src, dst, values):
         src.close()  # is still buffered for dst goes to /dev/null instead of a second error at exit
         os.dup2(os.open(os.devnull, os.O_WRONLY), dst.fileno())
 
-def pose(ctx, kind, text, options, multi, on, detail, wait):
+def pose(ctx, kind, text, options, multi, on, detail, wait, expires=None):
     sid = ident(ctx)
-    s, e = store.emit(sid, "ask", ctx.obj["actor"], text, scope=ctx.obj["scope"], target=on or ctx.obj["scope"], options=options, multi=multi, ask_kind=kind, detail=text_arg(detail))
+    s, e = store.emit(sid, "ask", ctx.obj["actor"], text, scope=ctx.obj["scope"], target=on or ctx.obj["scope"], options=options, multi=multi, ask_kind=kind, detail=text_arg(detail), **({"expires": expires} if expires else {}))
     verb, reply = {"question": ("asked", "the answer"), "secret": ("put to the user", "word that they are set")}.get(kind, ("put to the user", "their Done or Can't"))
     if wait <= 0: return report(ctx, dict(ask=e["ask"]), f"{e['ask']} {verb} on {e['target'] or 'session'}; {reply} arrives via inbox (or pass --wait)")
     s, done = store.wait_for(sid, lambda s: s["asks"][e["ask"]]["answer"] or s["asks"][e["ask"]]["cancelled"], wait)
@@ -323,15 +329,17 @@ def inbox(ctx: typer.Context, wait: float = typer.Option(0, "--wait", help="Bloc
 
 @cmd
 def close(ctx: typer.Context):
-    """Close the session. Its board stays available in orchestrate."""
-    emit(ctx, "close")
-    out(ctx, dict(closed=True), "Session closed; its board remains in orchestrate.")
+    """Close the session. Its board stays available in orchestrate. Planned follow-ups are suspended, and the output names them."""
+    s, _ = emit(ctx, "close")
+    out(ctx, dict(closed=True, **(x := store.suspense(s))), " ".join(["Session closed; its board remains in orchestrate.", store.suspense_text(x)]).strip())
 
 @cmd
 def reopen(ctx: typer.Context):
-    """Reopen a closed session."""
-    emit(ctx, "reopen")
-    out(ctx, dict(closed=False), "Session reopened.")
+    """Reopen a closed session. Follow-ups that fell due while it was closed are reported missed; later ones stay suspended until
+    restored (set ITEM --wake restore)."""
+    was = store.load(ident(ctx))["closed"]
+    s, _ = emit(ctx, "reopen")
+    out(ctx, dict(closed=False, **(x := store.suspense(s, was))), " ".join(["Session reopened.", store.suspense_text(x, True)]).strip())
 
 @cmd
 def ls(ctx: typer.Context, all_: bool = typer.Option(False, "--all", "-a", help="Include closed sessions")):

@@ -312,7 +312,12 @@ def act(body):
         return dict(items=body["items"])
     if kind in ("close", "reopen"):
         if kind == "close" and runtime.alive(sid): runtime.stop(sid)
-        store.emit(sid, kind, "user")
+        was = store.load(sid)["closed"]
+        return dict(ok=True, **store.suspense(store.emit(sid, kind, "user")[0], was))
+    # the follow-ups a close suspended, one row's or every one still ahead
+    if kind == "restore":
+        s = store.load(sid)
+        for i in [body["item"]] if body.get("item") else [i for i, x in s["items"].items() if x.get("suspended")]: store.emit(sid, "update", "user", item=i, changes=dict(wake=store.restorable(s, i)), description=False)
         return dict(ok=True)
     if kind == "stop": return (runtime.stop(sid), dict(ok=True))[1]
     if kind == "compact": return (runtime.compact(sid), dict(ok=True))[1]
@@ -568,6 +573,17 @@ def wake_items(sid, due):
     for i, w in due:
         store.emit(sid, "comment", "orchestrate", f"Scheduled follow-up for {i} ({w['at']}). Recheck what changed.", target=i, reply_to=None, wake=w, notice=f"wake:{i}:{w['at']}")
 
+# an owner action given --expires closes at that time if still open, in a closed session too, without a turn of its agent; the agent is
+# told with a notice on its row, and nothing brings the action back
+def expire(sid, asks):
+    for q in asks:
+        a = store.load(sid)["asks"][q]
+        store.emit(sid, "cancel", "orchestrate", ask=q, expired=True)
+        store.emit(sid, "comment", "orchestrate", f"{q} expired at {store.clock(a['expires'])} before the user marked it Done ({a['text']!r}). It is closed and cannot be done any more; ask again with a new deadline only if it still matters.", target=a["target"], reply_to=None, notice=f"expired:{q}")
+    if not store.load(sid)["closed"]: runtime.deliver(sid)
+
+def expiring(s): return [a["id"] for a in s["asks"].values() if a["answer"] is None and a["cancelled"] is None and a.get("expires") and a["expires"] <= store.now()]
+
 def due_wakes(s):
     return [(i, w) for i, x in s["items"].items() if (w := x.get("wake")) and "at" in w and w["at"] <= store.now()]
 
@@ -606,6 +622,7 @@ def pump():
             if s and s["closed"] and runtime.alive(sid) and not runtime.busy(sid): runtime.once(f"stop {sid}", runtime.stop, sid)
             if s: runtime.listen(sid, s["session"])
             if s and not s["closed"] and (due := due_wakes(s)): runtime.once(f"wake {sid}", wake_items, sid, due)
+            if s and (gone := expiring(s)): runtime.once(f"expire {sid}", expire, sid, gone)
             if s and not s["closed"] and (late := [i for i in store.lapsed(s) if (sid, i, s["items"][i]["eta"]) not in NUDGED]):
                 NUDGED.update((sid, i, s["items"][i]["eta"]) for i in late)
                 background(nudge, sid, late)

@@ -71,6 +71,10 @@ const Eta = ({ it }) => {
   const e = etaOf(it);
   return html`
     ${it.wake ? html`<span class="eta">${G.clock}${it.wake.at ? "Wake " + new Date(it.wake.at).toLocaleString() : "Waiting for event"}</span>` : null}
+    ${it.missed ? html`<span class="eta late" title=${`The session was closed from ${new Date(it.missed.closed).toLocaleString()}, so this follow-up did not run; it never fires late`}>${G.clock}Follow-up due ${new Date(it.missed.at).toLocaleString()} missed while closed</span>` : null}
+    ${it.suspended ? (it.suspended.at && new Date(it.suspended.at) <= Date.now()
+      ? html`<span class="eta late" title="Suspended when the session closed and not restored before its time">${G.clock}Follow-up ${new Date(it.suspended.at).toLocaleString()} not restored</span>`
+      : html`<span class="eta paused" title="Suspended when the session closed: it runs only if you restore it">${G.clock}Follow-up ${it.suspended.at ? new Date(it.suspended.at).toLocaleString() : "on event"} suspended<button class="restore" onClick=${(e) => { e.stopPropagation(); act({ kind: "restore", item: it.id }, `Follow-up on ${it.id} restored`); }}>Restore</button></span>`) : null}
     ${e ? html`<span class="eta ${e.late ? "late" : ""}" title=${e.title}>${G.clock}${e.text}</span>` : null}`;
 };
 // the provider's usage limit stopped this session's last turn: words wait until a minute after the reset, then go out
@@ -375,7 +379,8 @@ const cur = () => S.sessions.find((s) => s.id === S.cur);
 const det = () => S.detail[S.cur];
 const selected = () => { const d = det(); return d && S.sel[S.cur] && d.items[S.sel[S.cur]] ? d.items[S.sel[S.cur]] : null; };
 const childrenOf = (sid, item) => S.sessions.filter((s) => item ? s.parent === `${sid}:${item}` : s.parent?.split(":")[0] === sid);
-const openAsks = (d) => Object.values(d.asks).filter((a) => !a.answer && !a.cancelled);
+// an owner action past its expiry is closed, even before the server records it
+const openAsks = (d) => Object.values(d.asks).filter((a) => !a.answer && !a.cancelled && !(a.expires && new Date(a.expires) <= Date.now()));
 const commentsFor = (d, target) => [...Object.values(d.comments), ...(S.optimistic[S.cur] || [])].filter((c) => (c.target || null) === (target || null)).sort((a, b) => a.at.localeCompare(b.at));
 // the same bytes attached to one row twice (an agent re-attaching a file under a better name) are one result: the first stays
 // a row's current results, newest first: a result replaced by a newer version leaves the row (its id still leads to the newer one)
@@ -552,6 +557,13 @@ function focusComposer() {
   requestAnimationFrame(() => { const t = document.querySelector(".composer textarea"); t?.focus(); });
 }
 function sessionChat() { select(null); focusComposer(); }
+// closing names the follow-ups it suspends and the owner actions it leaves open; reopening, the follow-ups missed meanwhile and those to restore
+const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+async function closeOrReopen(s) {
+  const r = await act({ kind: s.closed ? "reopen" : "close" });
+  if (r) toast([s.closed ? "Reopened" : "Closed · its board stays here", r.suspended.length && `${many(r.suspended.length, "follow-up")} ${s.closed ? "to restore on its row" : "suspended"}`, r.missed.length && `${many(r.missed.length, "follow-up")} missed while closed`,
+    r.expired.length && `${many(r.expired.length, "action")} expired`, r.actions.length && `${many(r.actions.length, "action")} still open`].filter(Boolean).join(" · "));
+}
 async function act(body, okText) {
   try { const r = await api.post("/api/act", { session: S.cur, ...body }); if (okText) toast(okText); scheduleDetail(S.cur); return r; } catch (e) { fail(e); }
 }
@@ -679,7 +691,7 @@ function commands() {
     { group: "Sessions", keys: [], label: `Move the group ${s && groupName(s)} up the list`, run: () => shiftGroup(groupOf(s), -1), when: s && groupName(s) && S.groups.groups[0].id !== groupOf(s) },
     { group: "Sessions", keys: [], label: `Move the group ${s && groupName(s)} down the list`, run: () => shiftGroup(groupOf(s), 1), when: s && groupName(s) && S.groups.groups.at(-1).id !== groupOf(s) },
     { group: "Sessions", keys: [], label: `Delete the group ${s && groupName(s)} (its sessions stay)`, run: () => deleteGroup(S.groups.groups.find((x) => x.id === groupOf(s))), when: s && groupName(s) },
-    { group: "Sessions", keys: ["⇧", "X"], label: s?.closed ? "Reopen session" : "Close session (keeps its board)", run: () => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed"), when: s },
+    { group: "Sessions", keys: ["⇧", "X"], label: s?.closed ? "Reopen session" : "Close session (keeps its board)", run: () => closeOrReopen(s), when: s },
     { group: "Sessions", keys: ["."], label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: () => set({ closed: !S.closed }) },
     { group: "View", keys: [], label: "Credentials and logins: what agents' tools may use on this computer", run: () => set({ overlay: { kind: "credentials" } }) },
     { group: "View", keys: ["i"], label: "Convos on this computer: is the archive current, sync, relay, disk", run: () => set({ overlay: { kind: "convos" } }) },
@@ -778,7 +790,7 @@ function onKey(e) {
     s: () => it && set({ overlay: { kind: "status", item: it.id } }), o: () => openSelected(),
     n: newSession, N: newSession,
     r: () => s?.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" && act({ kind: "resume" }, "Resuming…"), x: () => s?.origin === "gui" && s.live && act({ kind: "stop" }, "Stopping…"),
-    X: () => s && act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed · its board stays here"), R: () => s?.agent && restartSession(),
+    X: () => s && closeOrReopen(s), R: () => s?.agent && restartSession(),
     p: () => s?.parent && go(s.parent.split(":")[0]), ".": () => set({ closed: !S.closed }), F2: () => s && set({ renaming: s.id }), m: () => s && set({ overlay: { kind: "group" } }),
     L: toggleTheme, "?": () => set({ overlay: { kind: "help" } }), "/": () => set({ overlay: { kind: "palette" } }),
   };
@@ -987,7 +999,7 @@ function SessionInfo({ s, d }) {
       ${s.origin === "gui" && s.live ? html`<button class="abtn" onClick=${() => act({ kind: "stop" }, "Stopping…")}>${K("x")} Stop</button>` : null}
       ${s.agent ? html`<button class="abtn ${newer(s) ? "primary" : ""}" title=${newer(s) ? `Restart on its conversation into ${provName(s.provider)} ${s.agent.installed}` : "Start the agent again on its conversation"} onClick=${restartSession}>${K("⇧", "R")} ${newer(s) ? `Restart into ${s.agent.installed}` : "Restart"}</button>` : null}
       ${s.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" ? html`<button class="abtn" onClick=${() => act({ kind: "resume" }, "Resuming…")}>${K("r")} Resume</button>` : null}
-      <button class="abtn" onClick=${() => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed")}>${K("⇧", "X")} ${s.closed ? "Reopen" : "Close"}</button>
+      <button class="abtn" onClick=${() => closeOrReopen(s)}>${K("⇧", "X")} ${s.closed ? "Reopen" : "Close"}</button>
       <button class="abtn" title="Give the session a name of your own; an agent's later title no longer replaces it" onClick=${() => set({ renaming: s.id })}>${K("F2")} Rename</button>
       <button class="abtn" title="Put the session in one of your groups in the list; agents never see groups" onClick=${() => set({ overlay: { kind: "group" } })}>${K("m")} ${groupName(s) ? `Group · ${groupName(s)}` : "Group"}</button>
       ${movable(s) ? html`<button class="abtn" title="End its terminal agent and continue the same conversation here, so restart, model and effort work on it" onClick=${() => planMove(s)}>Move into orchestrate</button>` : null}
@@ -1040,7 +1052,7 @@ function Question({ a, d, here }) {
   const note = useRef(), ctx = lead(d, a), ev = evidence(d, a).filter((x) => x.target !== here), pics = ev.filter(isPic), docs = ev.filter((r) => !isPic(r)), r = repliedSince(d, a), many = openAsks(d).length > 1;
   const peek = (x) => (e) => { e?.stopPropagation(); lookEvidence(a, ev, ev.indexOf(x)); }, next = NARROW.matches && nextAsk(a, d);
   return html`<div class="qcard ${a.kind} ${focus ? "focus" : ""}" data-ask=${a.id} onClick=${() => !focus && set({ askFocus: a.id })}>
-    <div class="qh"><${SI} s="input" sm />${ASK_LABEL[a.kind]} <code>${a.id}</code> · ${a.actor !== "agent" ? html`<span class="who">${a.actor}</span>` : null}${target ? html`on <b style="color:var(--dim)">${target.id} ${target.title}</b>` : "for the session"}<span style="margin-left:auto">${ago(a.at)}</span>${!focus ? html`<span class="kh">${K("a")} answer</span>` : null}
+    <div class="qh"><${SI} s="input" sm />${ASK_LABEL[a.kind]} <code>${a.id}</code> · ${a.actor !== "agent" ? html`<span class="who">${a.actor}</span>` : null}${target ? html`on <b style="color:var(--dim)">${target.id} ${target.title}</b>` : "for the session"}<span style="margin-left:auto">${a.expires ? html`<span class="qexp" title=${`Closes by itself at ${new Date(a.expires).toLocaleString()} if not done by then`}>expires ${new Date(a.expires).toLocaleString()} · </span>` : null}${ago(a.at)}</span>${!focus ? html`<span class="kh">${K("a")} answer</span>` : null}
       ${a.kind !== "permission" ? html`<button class="qx" title=${a.kind === "action" ? "No longer needed (⌫): the agent is told" : "Dismiss without answering (⌫): the agent is told"} onClick=${(e) => { e.stopPropagation(); dismiss(a); }}>×</button>` : null}</div>
     ${r ? html`<div class="qsince">You commented on ${a.target || "the session"} after this was asked (${ago(r.at)}). If that settled it, dismiss it.</div>` : null}
     <div class="qt md" dangerouslySetInnerHTML=${{ __html: refs(esc(a.text)) }} />
@@ -1136,7 +1148,7 @@ const drawn = new Map();
 function rowOf(d, sid, unseen, { i, depth }) {
   const p = S.pulses[i.id], sel = S.sel[S.cur] === i.id, e = etaOf(i), key = `${sid}:${i.id}`;
   const v = { i, depth, eff: d.effective[i.id], p: p && Date.now() - p.at < 1600 ? p : null, sel, ri: sel ? resIdx(i.id) : -1, comments: lookup(d).comments.get(i.id)?.length || 0, results: resultsFor(d, i.id), kids: childrenOf(sid, i.id), unread: unseen.has(i.id) };
-  const shows = JSON.stringify([i.updated, i.archived, i.archived_by, i.wake, ago(i.updated), e && [e.text, e.title], v.p && [v.p.kind, v.p.n], v.results.map((a) => a.id), v.kids.map((k) => [k.id, k.title, k.status]), depth, v.eff, sel, v.ri, v.comments, v.unread, onHost()]);
+  const shows = JSON.stringify([i.updated, i.archived, i.archived_by, i.wake, i.suspended, i.missed, ago(i.updated), e && [e.text, e.title], v.p && [v.p.kind, v.p.n], v.results.map((a) => a.id), v.kids.map((k) => [k.id, k.title, k.status]), depth, v.eff, sel, v.ri, v.comments, v.unread, onHost()]);
   if (drawn.get(key)?.[0] !== shows) drawn.set(key, [shows, html`<${ItemRow} key=${i.id} ...${v} />`]);
   return drawn.get(key)[1];
 }

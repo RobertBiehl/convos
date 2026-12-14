@@ -36,7 +36,7 @@ detected, pass `-s SESSION` on every later command. Then put your work on the bo
 | `attach --run "COMMAND" --on ITEM [--caption C]` | A result the user starts with one click: the command runs in a new Terminal window, in your current folder. |
 | `say "TEXT" [--on ITEM] [--reply COMMENT]` | Write in the session chat, or in an item's thread. |
 | `ask "QUESTION" [-o A -o B] [--multi] [--on ITEM] [--detail MD] [--wait SEC]` | Ask the user. The item shows *needs you* until answered. |
-| `need "WHAT THE USER DOES" [--on ITEM] [--detail MD] [--wait SEC]` | Ask the user to do something only they can. The item shows *needs you* until they mark it Done or Can't. |
+| `need "WHAT THE USER DOES" [--on ITEM] [--detail MD] [--wait SEC] [--expires WHEN]` | Ask the user to do something only they can. The item shows *needs you* until they mark it Done or Can't; with `--expires` (a deadline) it closes by itself then, and you get a notice. |
 | `need-secret NAME... [--why WHAT_FOR] [--on ITEM] [--wait SEC]` | Ask the user for credentials (API keys, passwords). Their card saves each value in this computer's keychain; you hear only that they are set. |
 | `secret-run --env VAR=NAME... -- COMMAND` | Run a command with credentials in its environment; their values in its output read `[secret NAME]`. |
 | `withdraw QUESTION...` | Take back open questions or needs that no longer apply. |
@@ -76,7 +76,9 @@ When an authorized follow-up needs a new turn, use an open row with a clear titl
 offset. For a trusted local producer use `set i3 --wake event --json` and give that
 producer `convos orchestrate -s SESSION signal i3 KEY` with changes.wake.key.
 Each event arm creates a fresh key. Check the original source after notice.
-Clear with `set i3 --wake none`. Closing the session cancels outstanding watches.
+Clear with `set i3 --wake none`. Closing the session suspends them; after a reopen, one whose
+time passed is reported missed (recheck, then set a new one or `--wake none`), and the rest run
+only once restored: `set i3 --wake restore`.
 The IDE server must run to dispatch. Delivery can be late or inbox-only. Avoid
 automatic rearming loops and never treat a follow-up as user approval.
 

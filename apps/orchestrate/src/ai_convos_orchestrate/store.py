@@ -55,6 +55,8 @@ def apply(s, e, body):
         # a reason belongs to the status it explains, so a new status without one drops the old reason
         item.update({**({"why": None} if "status" in e["changes"] else {}), **e["changes"], **({"description": body} if e["description"] else {}), "updated": at})
         if item["status"] not in OPEN: item.pop("wake", None)
+        # a new follow-up (or none) settles one the close suspended or the reopen found missed; so does the row leaving open work
+        if item["status"] not in OPEN or "wake" in e["changes"]: (item.pop("suspended", None), item.pop("missed", None))
         if "status" in e["changes"]: item["history"].append(dict(status=e["changes"]["status"], actor=actor, at=at, why=e["changes"].get("why")))
     elif kind == "comment":
         if "wake" in e: s["items"][e["target"]].pop("wake", None)
@@ -63,19 +65,27 @@ def apply(s, e, body):
         s["attachments"][e["attachment"]] = dict(id=e["attachment"], target=e["target"], actor=actor, caption=body, at=at, replaces=e.get("replaces"), replaced_by=None, **e["file"])
         # a newer version of a result takes its place on the row; the old one stays reachable by its id
         if e.get("replaces"): s["attachments"][e["replaces"]]["replaced_by"] = e["attachment"]
-    elif kind == "ask": s["asks"][e["ask"]] = dict(id=e["ask"], target=e["target"], options=e["options"], multi=e["multi"], kind=e["ask_kind"], detail=e["detail"], text=body, actor=actor, at=at, answer=None, delivered=None, cancelled=None)
+    elif kind == "ask": s["asks"][e["ask"]] = dict(id=e["ask"], target=e["target"], options=e["options"], multi=e["multi"], kind=e["ask_kind"], detail=e["detail"], text=body, actor=actor, at=at, answer=None, delivered=None, cancelled=None, expires=e.get("expires"))
     elif kind == "answer": s["asks"][e["ask"]]["answer"] = dict(choices=e["choices"], text=body, actor=actor, at=at)
-    elif kind == "cancel": s["asks"][e["ask"]].update(cancelled=at, cancelled_by=actor)
+    elif kind == "cancel": s["asks"][e["ask"]].update(cancelled=at, cancelled_by=actor, expired=e.get("expired"))
     elif kind == "deliver":
         for i in e["ids"]: (s["comments"] if i[0] == "c" else s["asks"])[i]["delivered"] = at
     elif kind == "runtime": s["runtime"] = {**e["runtime"], "at": at}
     elif kind == "archive":
         for i in e["items"]: s["items"][i].update(archived=at if e["archived"] else None, archived_by=actor if e["archived"] else None)
-    elif kind == "close": s["closed"] = at
-    elif kind == "reopen": s["closed"] = None
-    if kind == "close" or kind == "archive" and e["archived"]:
+    elif kind == "close":
+        s["closed"] = at
+        # a closed session runs no follow-ups: each waits, suspended, for the reopen
+        for x in s["items"].values():
+            if x.get("wake"): x["suspended"] = x.pop("wake")
+    elif kind == "reopen":
+        # one that fell due meanwhile did not run and never fires late: it is missed; later ones stay suspended until restored
+        for x in s["items"].values():
+            if (w := x.get("suspended")) and "at" in w and w["at"] <= at: (x.pop("suspended"), x.update(missed=dict(w, closed=s["closed"])))
+        s["closed"] = None
+    if kind == "archive" and e["archived"]:
         for i, x in s["items"].items():
-            if x.get("wake") and (kind == "close" or top(s, i) in e["items"]): x.pop("wake")
+            if top(s, i) in e["items"]: (x.pop("wake", None), x.pop("suspended", None))
     return s
 
 def within(s, target, scope):
@@ -109,7 +119,8 @@ def check(s, e):
     if kind == "comment" and not all(body_path(f["hash"]).is_file() for f in e.get("files", [])): raise ValueError("A comment image is missing from the archive")
     if kind in ("answer", "cancel"):
         if e["ask"] not in s["asks"]: raise ValueError(f"Question {e['ask']} does not exist")
-        if (a := s["asks"][e["ask"]])["answer"] or a["cancelled"]: raise ValueError(f"Question {e['ask']} is already resolved")
+        if (a := s["asks"][e["ask"]])["answer"] or a["cancelled"]: raise ValueError(f"Question {e['ask']} is {'expired' if a.get('expired') else 'already resolved'}")
+        if kind == "answer" and a.get("expires") and a["expires"] <= now(): raise ValueError(f"{a['id']} expired at {clock(a['expires'])}; it can no longer be done")
         if kind == "cancel": item(a["target"], "Question")
         if kind == "answer" and a["options"] and not a["multi"] and len(e["choices"]) > 1: raise ValueError("This question takes one choice")
         if kind == "answer" and not set(e["choices"]) <= set(a["options"]): raise ValueError(f"Choices must be among: {', '.join(a['options'])}")
@@ -268,7 +279,31 @@ def blocked(s, root, marks):
         return f"The user has not looked at {', '.join(new)} since it last changed; leave {root} on the board until they have"
     return None
 
-def open_asks(s): return [a for a in s["asks"].values() if a["answer"] is None and a["cancelled"] is None]
+# an owner action past its expiry is no longer open, even before the server records it expired
+def open_asks(s): return [a for a in s["asks"].values() if a["answer"] is None and a["cancelled"] is None and not (a.get("expires") and a["expires"] <= now())]
+
+def restorable(s, i):
+    """The follow-up the close suspended on row i, while its time is still ahead."""
+    if (m := s["items"][i].get("missed")): raise ValueError(f"{i}'s follow-up due {clock(m['at'])} was missed while the session was closed; give it a new time (--wake 30m) or clear it (--wake none)")
+    if not (w := s["items"][i].get("suspended")): raise ValueError(f"{i} has no suspended follow-up")
+    if "at" in w and w["at"] <= now(): raise ValueError(f"{i}'s suspended follow-up was due {clock(w['at'])}; give it a new time instead")
+    return w
+
+def suspense(s, since=None):
+    """What a close holds back and a reopen finds: follow-ups suspended (restorable) or missed, the owner actions still open, and
+    those that expired since a time (the close)."""
+    return dict(suspended=[dict(item=i, at=x["suspended"].get("at")) for i, x in s["items"].items() if x.get("suspended")],
+                missed=[dict(item=i, at=x["missed"]["at"]) for i, x in s["items"].items() if x.get("missed")],
+                actions=[dict(ask=a["id"], item=a["target"], expires=a.get("expires")) for a in open_asks(s) if a["kind"] == "action"],
+                expired=[dict(ask=a["id"], item=a["target"], at=a["expires"]) for a in s["asks"].values() if a.get("expired") and since and a["cancelled"] >= since])
+
+def suspense_text(x, reopened=False):
+    at = lambda t: f" {clock(t)}" if t else " on event"
+    held = "they run only if restored: convos orchestrate set ITEM --wake restore" if reopened else "none runs while closed"
+    return " ".join([*([f"Follow-ups suspended ({held}): {', '.join(f'{y['item']}{at(y['at'])}' for y in x['suspended'])}."] if x["suspended"] else []),
+                     *([f"Missed while closed (they did not run): {', '.join(f'{y['item']} due{at(y['at'])}' for y in x['missed'])}."] if x["missed"] else []),
+                     *([f"Owner actions still open: {', '.join(f'{y['ask']}' + (f' (expires {clock(y['expires'])})' if y['expires'] else '') for y in x['actions'])}."] if x["actions"] else []),
+                     *([f"Expired while closed: {', '.join(f'{y['ask']} ({clock(y['at'])})' for y in x['expired'])}."] if x["expired"] else [])])
 
 # an agent's estimate for an open row; rows created before ETAs existed carry none
 OPEN = ("planned", "working", "blocked")
@@ -293,12 +328,16 @@ def reminders(s, scope=None):
     unexplained = [i for i in mine if (x := s["items"][i])["status"] == "blocked" and not x.get("why") and not x.get("archived") and x["history"][-1]["actor"] != "user"]
     # finished an hour ago or more and read by the user since: the agent may take them off Current
     tidy = [i for i in mine if not s["items"][i]["parent"] and not s["items"][i].get("archived") and secs(changed(s, i)) >= 3600 and not blocked(s, i, marks)]
+    # follow-ups a close suspended or the reopen found missed wait for the agent's decision once the session is open again
+    held = [] if s["closed"] else [(i, x) for i in mine if (x := s["items"][i]).get("suspended") or x.get("missed")]
     return [*(f"{x['id']} is {span(secs(x['eta']))} past its ETA ({clock(x['eta'])}): finish it, or give it a new one: convos orchestrate set {x['id']} --eta 30m" for x in late),
             *(f"{i} is blocked without a reason the user can see. If it waits on the user to do something: convos orchestrate need 'WHAT THEY DO' --on {i}. Otherwise: convos orchestrate set {i} --why 'what it waits for'" for i in unexplained),
             *([f"Working with no news for 30+ min: {', '.join(f'{i} ({span(secs(changed(s, i)))})' for i in idle)}. Set the real status of any that finished, stalled, or stopped; give the rest an --eta"] if idle else []),
             *(f"{a['id']} on {a['target'] or 'the session'}: the user commented there after you asked. If that settled it: convos orchestrate withdraw {a['id']}" for a in settled),
             *([f"{len(waiting)} user message(s) have not reached you yet: convos orchestrate inbox"] if waiting else []),
-            *([f"Finished and read by the user: {' '.join(tidy)}. Once the work has moved on: convos orchestrate archive {' '.join(tidy)}"] if tidy else [])]
+            *([f"Finished and read by the user: {' '.join(tidy)}. Once the work has moved on: convos orchestrate archive {' '.join(tidy)}"] if tidy else []),
+            *(f"{i}: its follow-up due {clock(x['missed']['at'])} fell while the session was closed and did not run. Recheck {i} now; then set a new one or clear this: convos orchestrate set {i} --wake none"
+              if x.get("missed") else f"{i}: its follow-up{' at ' + clock(x['suspended']['at']) if 'at' in x['suspended'] else ' on event'} was suspended when the session closed. Restore it: convos orchestrate set {i} --wake restore, or drop it: --wake none" for i, x in held)]
 
 def effective(s):
     waiting = {a["target"] for a in open_asks(s)}
