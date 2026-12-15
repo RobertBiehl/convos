@@ -365,7 +365,7 @@ def test_usage_splits_each_limit_between_this_computers_sessions(tmp_path, monke
     # bbbb: 100 + 0.1*5000 + 2*700 = 2000 Sonnet-weighted (x3 = 6000), the last line still being written
     (projects / "bbbb.jsonl").write_text(lines(req("r3", "claude-sonnet-5-5", 60, read=5000, hour=700)) + '{"type":"assistant"')
     reset = lambda ago: dt.datetime.fromtimestamp(now + ago, dt.timezone.utc).isoformat()
-    monkeypatch.setattr(transcripts, "LIMITS", dict(at=now + 1e6, busy=False, error=None, limits=[
+    monkeypatch.setattr(transcripts, "LIMITS", dict(at=now + 1e6, next=now + 1e6, fails=0, updated=None, busy=False, error=None, limits=[
         dict(kind="session", group="session", scope=None, percent=40.0, resets=reset(3600)), dict(kind="weekly_scoped", group="weekly", scope="Sonnet", percent=10.0, resets=reset(86400)), dict(kind="monthly", group="monthly", scope=None, percent=3.0, resets=None)]))
     monkeypatch.setattr(transcripts, "SPENT", {}); monkeypatch.setattr(transcripts, "USAGE", {})
     five, week, other = transcripts.usage()["limits"]
@@ -392,3 +392,19 @@ def test_compact_now_sends_claude_codes_own_slash_command_between_turns(tmp_path
     finally: runtime.PROCS.pop(sid, None)
     store.emit(sid, "meta", "orchestrate", changes=dict(provider="codex"))
     with pytest.raises(ValueError, match="Claude Code"): runtime.compact(sid)
+
+
+def test_usage_backs_off_after_errors(monkeypatch):
+    import email.message, io, urllib.error
+    def limited(after=None):
+        headers = email.message.Message()
+        if after is not None: headers["Retry-After"] = after
+        raise urllib.error.HTTPError("https://api.anthropic.com/api/oauth/usage", 429, "Too Many Requests", headers, io.BytesIO())
+    answers = iter([lambda: limited("600"), limited, lambda: limited("0"), lambda: io.BytesIO(b'{"five_hour": {"utilization": 12, "resets_at": null}}')])
+    monkeypatch.setattr(transcripts, "LIMITS", dict(at=0, next=0, fails=0, updated=None, busy=False, limits=None, error=None))
+    monkeypatch.setattr(transcripts, "login", lambda: "token")
+    monkeypatch.setattr(transcripts.urllib.request, "urlopen", lambda req, timeout: next(answers)())
+    waits = []
+    for _ in range(4): (transcripts.fetch_limits(), waits.append(round(transcripts.LIMITS["next"] - transcripts.time.time())))
+    assert waits[:3] == [600, 240, 480] and transcripts.LIMITS["updated"] and waits[3] == 60  # Retry-After when it names a wait, else doubling from the failures so far; success resets
+    assert transcripts.LIMITS["fails"] == 0 and transcripts.LIMITS["error"] is None and transcripts.LIMITS["limits"][0]["percent"] == 12

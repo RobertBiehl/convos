@@ -1361,7 +1361,7 @@ function UsageSheet() {
           ${l.sessions.length > 8 ? html`<div class="urow more">+ ${l.sessions.length - 8} more sessions</div>` : !l.sessions.length ? html`<div class="urow more">No Claude Code requests on this computer in this window.</div>` : null}</div>
       </div>`;
     })}
-    ${u?.error && u.limits.length ? html`<div class="urow more">Last update failed: ${u.error}</div>` : null}
+    ${u?.error && u.limits.length ? html`<div class="urow more">Last update failed: ${u.error}</div>` : u?.updated && u.limits.length ? html`<div class="urow more">Updated ${clock(new Date(u.updated * 1000))}</div>` : null}
   </div><//>`;
 }
 
