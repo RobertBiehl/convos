@@ -306,6 +306,20 @@ def fetch_limits():
     except (OSError, ValueError, KeyError, TypeError) as error: LIMITS.update(error=str(error))
     finally: LIMITS.update(at=time.time(), busy=False)
 
+def refresh():
+    """Ask Anthropic for the account's limits again once the last answer is a minute old, off this thread."""
+    if time.time()-LIMITS["at"] > 60 and not LIMITS["busy"]:
+        LIMITS["busy"] = True
+        threading.Thread(target=fetch_limits, daemon=True, name="orchestrate-usage").start()
+
+def lifted(meta):
+    """Anthropic's own report, asked after the limit stopped this Claude Code session, has every limit of the account below
+    100%: the limit lifted before the time its notice named. Never for a stop within ten minutes of an earlier release, which
+    the report then failed to foresee; that one waits for its notice's time."""
+    refresh()
+    hit, last = stamp(limit(meta)["at"]).timestamp(), released("claude-code")
+    return bool(LIMITS["at"] > hit and not LIMITS["error"] and LIMITS["limits"] and all(l["percent"] is not None and l["percent"] < 100 for l in LIMITS["limits"]) and not (last and 0 <= hit-last.timestamp() < 600))
+
 def spent(path, since):
     """Each request in a Claude Code transcript since a time: {request id: (unix time, model, weight)}, read on from where the
     last read ended, and the session's folder."""
@@ -327,9 +341,7 @@ def usage(share=True):
     cwd, share, points}]}], error}. A session's points are its weighted share of this computer's requests in the limit's window
     (that model family's alone for a per-model limit) times the limit's percentage; subagents count to their session. Without
     share no transcript is read and sessions stay empty."""
-    if time.time()-LIMITS["at"] > 60 and not LIMITS["busy"]:
-        LIMITS["busy"] = True
-        threading.Thread(target=fetch_limits, daemon=True, name="orchestrate-usage").start()
+    refresh()
     with SCAN:
         if USAGE.get("key") == (LIMITS["at"], int(time.time()/5), share): return USAGE["value"]
         windows = [(l, dt.datetime.fromisoformat(l["resets"]).timestamp()-SPAN[l["group"]] if share and l["resets"] and l["group"] in SPAN else None) for l in LIMITS["limits"] or []]

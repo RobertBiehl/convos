@@ -346,7 +346,7 @@ def carry_on(provider):
     with words held for the limit gets those instead, from the deliver loop."""
     for sid in store.session_ids():
         if (s := store.peek(sid)) and not s["closed"] and (m := s["session"])["origin"] == "gui" and m["provider"] == provider and (transcripts.limit(m) or {}).get("released") and not runtime.alive(sid) and not store.pending(s):
-            background(runtime.start, sid, "[orchestrate] The user used a usage-limit reset, so the limit that stopped your last turn is lifted. Continue where you left off.")
+            background(runtime.start, sid, "[orchestrate] The usage limit that stopped your last turn is lifted. Continue where you left off.")
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -626,6 +626,10 @@ def pump():
             if s and not s["closed"] and (late := [i for i in store.lapsed(s) if (sid, i, s["items"][i]["eta"]) not in NUDGED]):
                 NUDGED.update((sid, i, s["items"][i]["eta"]) for i in late)
                 background(nudge, sid, late)
+            # Anthropic reports a Claude limit lifted before its notice's time (asked only with Settings > Usage limits on): held words go out
+            if s and not s["closed"] and s["session"]["provider"] == "claude-code" and store.pending(s) and transcripts.holding(s["session"]) and settings()["usage"] and transcripts.lifted(s["session"]):
+                transcripts.release("claude-code")
+                print(f"orchestrate: Anthropic reports the Claude usage limit lifted; {sid}'s held words go out", file=sys.stderr)
             # words held for a usage limit go out once it resets; joined sessions get every word their channel can take
             if s and not s["closed"] and retry_delivery(sid, s):
                 runtime.once(f"deliver {sid}", runtime.deliver, sid)
