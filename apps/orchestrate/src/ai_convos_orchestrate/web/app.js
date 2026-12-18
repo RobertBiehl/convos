@@ -1214,7 +1214,7 @@ function StatusPicker({ item }) {
 // drag or scroll, and a minimap that shows and moves the visible part whenever the image is larger than the view. Every frame is
 // drawn into a canvas from the full-resolution original at device pixels, so zooming never shows a lower-resolution copy.
 function ImageView({ a, api }) {
-  const box = useRef(), cv = useRef(), drag = useRef(null), dragged = useRef(false), [pic, setPic] = useState(null), [size, setSize] = useState(null), [v, setV] = useState({ z: 1, x: 0, y: 0 }), [grab, setGrab] = useState(false);
+  const box = useRef(), cv = useRef(), drag = useRef(null), dragged = useRef(false), pts = useRef(new Map()), pinch = useRef(null), [pic, setPic] = useState(null), [size, setSize] = useState(null), [v, setV] = useState({ z: 1, x: 0, y: 0 }), [grab, setGrab] = useState(false);
   useLayoutEffect(() => { const el = box.current, ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight })); ro.observe(el); return () => ro.disconnect(); }, []);
   useEffect(() => { let live = true; const im = new Image(); im.src = blobUrl(a); im.decode().then(() => live && setPic(im.naturalWidth ? im : false), () => live && setPic(false)); return () => { live = false; }; }, [a.hash]);
   // a very tall image (a whole-page capture) would shrink to a sliver if fitted whole, so it fits the width instead, opens at its top
@@ -1246,9 +1246,25 @@ function ImageView({ a, api }) {
   });
   const at = (e) => { const r = box.current.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   const wheel = (e) => { if (!ready) return; e.preventDefault(); if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-e.deltaY * 0.01), ...at(e)); else if (zoomed) pan(-e.deltaX, -e.deltaY); };
-  const down = (e) => { if (e.button) return; dragged.current = false; drag.current = zoomed ? { px: e.clientX, py: e.clientY, x, y } : null; if (zoomed) { e.currentTarget.setPointerCapture(e.pointerId); setGrab(true); } };
-  const dragTo = (e) => { const g = drag.current; if (!g) return; dragged.current ||= Math.abs(e.clientX - g.px) + Math.abs(e.clientY - g.py) > 3; setV((o) => ({ ...o, x: g.x + e.clientX - g.px, y: g.y + e.clientY - g.py })); };
-  const up = () => { drag.current = null; setGrab(false); };
+  // one pointer drags (when zoomed); two pinch: the scale follows the finger spread freely and the image point under the fingers'
+  // midpoint stays under it, so a pinch also pans. A pinch never counts as a click, and lifting one finger carries on as a drag
+  const two = () => { const [p, q] = [...pts.current.values()]; return { d: Math.hypot(p[0] - q[0], p[1] - q[1]) || 1, m: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2] }; };
+  const down = (e) => {
+    if (e.button || !ready) return; pts.current.set(e.pointerId, at(e)); e.currentTarget.setPointerCapture(e.pointerId);
+    if (pts.current.size === 1) { dragged.current = false; drag.current = zoomed ? { px: e.clientX, py: e.clientY, x, y } : null; setGrab(zoomed); }
+    else if (pts.current.size === 2) { dragged.current = true; drag.current = null; pinch.current = { ...two(), s, x, y }; }
+  };
+  const dragTo = (e) => {
+    if (!pts.current.has(e.pointerId)) return; pts.current.set(e.pointerId, at(e));
+    const g = drag.current, p = pinch.current;
+    if (p && pts.current.size > 1) { const { d, m } = two(), z = Math.min(top, Math.max(low, p.s * d / p.d / fit)), k = fit * z / p.s; return setV({ z, x: m[0] - (p.m[0] - p.x) * k, y: m[1] - (p.m[1] - p.y) * k }); }
+    if (!g) return; dragged.current ||= Math.abs(e.clientX - g.px) + Math.abs(e.clientY - g.py) > 3; setV((o) => ({ ...o, x: g.x + e.clientX - g.px, y: g.y + e.clientY - g.py }));
+  };
+  const up = (e) => {
+    pts.current.delete(e.pointerId);
+    const [rest] = pts.current.entries(); pinch.current = pts.current.size > 1 ? { ...two(), s, x, y } : null;
+    if (pinch.current) drag.current = null; else if (rest) { const r = box.current.getBoundingClientRect(); drag.current = { px: rest[1][0] + r.left, py: rest[1][1] + r.top, x, y }; } else { drag.current = null; setGrab(false); }
+  };
   // a click zooms in to 100% (or 200% for images smaller than the view) and anything zoomed back to fit; a drag never counts as a click
   const inward = ready && (s < 0.995 || fit === 1 && v.z === 1), click = (e) => { if (!ready || e.detail > 1 || dragged.current) return; if (inward) zoomAt(s < 0.995 ? 1 / s : 2, ...at(e)); else fitView(); };
   const m = ready ? Math.min(176 / nat.w, 124 / nat.h) : 0, centre = (e) => { const r = e.currentTarget.getBoundingClientRect(); setV((o) => ({ ...o, x: size.w / 2 - (e.clientX - r.left) / m * s, y: size.h / 2 - (e.clientY - r.top) / m * s })); };
