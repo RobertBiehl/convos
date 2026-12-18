@@ -322,7 +322,11 @@ def act(body):
     if kind == "stop": return (runtime.stop(sid), dict(ok=True))[1]
     if kind == "compact": return (runtime.compact(sid), dict(ok=True))[1]
     if kind == "resume":
-        background(runtime.start, sid, "[orchestrate] The user resumed this session. Check your board (convos orchestrate show) and continue where you left off.")
+        # a stopped agent cut off mid-turn is told to go on; one that ended between turns comes back idle without words (after a
+        # reboot, say). A live agent (a lifted usage limit) and a Codex or Muse session, which runs only for words, always get them
+        s = store.load(sid)
+        rt, told = s["runtime"] or {}, "[orchestrate] The user resumed this session. Check your board (convos orchestrate show) and continue where you left off."
+        background(runtime.start, sid, told if runtime.alive(sid) or s["session"]["provider"] in runtime.TURNS or rt.get("mid") or rt.get("state") == "working" else None)
         return dict(ok=True)
     if kind == "deliver": return dict(channel=runtime.deliver(sid))
     if kind == "launch": return dict(ok=start_result(sid, store.load(sid)["attachments"][body["attachment"]]))

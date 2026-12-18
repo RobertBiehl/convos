@@ -461,7 +461,8 @@ def read(sid, p, offset):
         if store.pending(store.load(sid)): once(f"deliver {sid}", deliver, sid)
         return
     if p["stdin"]: p["outbox"].put(None)
-    set_runtime(sid, "stopped" if p.get("cutting") or code in (None, 0, -signal.SIGTERM, -signal.SIGINT, 128+signal.SIGTERM, 128+signal.SIGINT) else "failed", started=True, **({} if code is None else dict(code=code)))
+    # mid: it ended in the middle of a turn, which resume then tells it to continue
+    set_runtime(sid, "stopped" if p.get("cutting") or code in (None, 0, -signal.SIGTERM, -signal.SIGINT, 128+signal.SIGTERM, 128+signal.SIGINT) else "failed", started=True, **({} if code is None else dict(code=code)), **({"mid": True} if p["busy"] else {}))
 
 def permit(sid, mode, confirmed=False):
     """Change a started session's permission. Codex and Muse take it with their next turn; a live Claude Code agent switches at
@@ -614,7 +615,7 @@ def reconcile():
                 if state != "idle": set_runtime(sid, "idle", started=True)
                 if store.pending(store.load(sid)): once(f"deliver {sid}", deliver, sid)
             elif state in OPEN:
-                set_runtime(sid, "stopped", started=True)
+                set_runtime(sid, "stopped", started=True, **({"mid": True} if state == "working" else {}))
                 if store.pending(store.load(sid)): once(f"deliver {sid}", deliver, sid)
 
 def spawn(title, cwd, prompt, model=None, effort=None, skills=(), permission=None, parent=None, provider="claude-code"):

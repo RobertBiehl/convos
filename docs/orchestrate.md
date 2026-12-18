@@ -222,6 +222,9 @@ folder, which the agent itself also holds open, and its output goes to a file th
 server picks it up again, in or between turns; a Codex or Muse turn is followed to its end the same way. A session never runs two agents: while any agent
 of a session is alive (found by the session id in its command line), orchestrate starts no other,
 and words for an agent it cannot reach wait until that agent ends; `x` stops it.
+An agent that ends without a server (a reboot) shows as stopped. **Resume** (`r`) starts it again on its
+conversation: one that ended between turns comes back idle and gets no words, and one cut off in the middle
+of a turn is told to continue. A Codex or Muse session runs only for words, so resuming one always starts a turn.
 
 **Context window.** Each Claude Code or Codex session shows how full its context window is: a bar in
 the session panel with the numbers (and, if you turn it on in Settings, under its name in the list), filled to the tokens the agent's next request sends
