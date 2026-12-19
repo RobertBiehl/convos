@@ -417,6 +417,8 @@ fingerprint, and the connected devices.
     it under Settings → General → VPN & Device Management, and turn on full trust under Settings → General →
     About → Certificate Trust Settings. Then Safari's Share → **Add to Home Screen**: iOS offers web push only to a Home Screen web
     app (`/manifest.webmanifest`, standalone, with icons), and since iOS 17.2 that app keeps the pairing cookie.
+    The Home Screen icon is embedded in the page as a data URI: iOS fetches a linked icon apart from Safari,
+    without the accepted certificate warning, and would fall back to a letter.
     Switching on calls `subscribe` first thing in the tap, as Safari requires.
 
   The server reuses its VAPID token for up to an hour per push service, as Apple asks. Tested with Firefox on
