@@ -162,7 +162,7 @@ def save():
         tmp.replace(store.root()/"heard.json")
         SAVED.update((k, v[0]) for k, v in known.items())
 
-def arrived(meta):
+def arrived(meta, *, persist=True):
     """Ids of the user's words this session's agent has in its context: its own transcript shows them. Codex logs a queued
     message only once a turn takes it; Claude Code logs a message it queues mid-turn twice, and only the second time is the
     agent's. Read incrementally from where the last read stopped, even in an earlier server (a transcript only grows; another
@@ -189,7 +189,7 @@ def arrived(meta):
                     offset, rest = offset+end, data[end:]
         except OSError: return ids
         SEEN[path] = (offset, ids | found, last, ino)
-    if found - ids or last != (before or (0, 0, None))[2] or offset-SAVED.get(path, 0) >= SAVE_EVERY: save()
+    if persist and (found - ids or last != (before or (0, 0, None))[2] or offset-SAVED.get(path, 0) >= SAVE_EVERY): save()
     return ids | found
 
 def enqueued(meta):
