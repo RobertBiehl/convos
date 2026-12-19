@@ -225,6 +225,21 @@ const G = {
   back: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 5 8l5 5"/></svg>`,
   more: html`<svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.2" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="12.8" cy="8" r="1.4"/></svg>`,
   plus: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>`,
+  menu: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></svg>`,
+  answer: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.3a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1v.3"/><circle cx="8" cy="11.4" r=".5"/></svg>`,
+  gauge: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 11a5.5 5.5 0 1 1 11 0M8 11l2.5-3.5"/></svg>`,
+  gear: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M3.6 12.4l1.3-1.3M11.1 4.9l1.3-1.3"/></svg>`,
+  wifi: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.3a8.5 8.5 0 0 1 12 0M4.2 8.6a5.3 5.3 0 0 1 7.6 0M6.4 10.9a2.2 2.2 0 0 1 3.2 0"/><circle cx="8" cy="13" r=".5"/></svg>`,
+  restart: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8A4.5 4.5 0 1 1 11 4.6M12.5 2.5v2.8H9.7"/></svg>`,
+  stop: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>`,
+  play: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5v9l7-4.5z"/></svg>`,
+  close: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 8 8M12 4l-8 8"/></svg>`,
+  eye: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>`,
+  db: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></svg>`,
+  search: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>`,
+  chev: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 5 5-5 5"/></svg>`,
+  moon: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"/></svg>`,
+  device: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="1.5" width="7" height="13" rx="1.6"/><path d="M7 12.3h2"/></svg>`,
   lock: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg>`,
   wifi: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 6.2a8.5 8.5 0 0 1 12 0M4.2 8.6a5.3 5.3 0 0 1 7.6 0M6.4 11a2.2 2.2 0 0 1 3.2 0"/><circle cx="8" cy="13.1" r=".6" fill="currentColor"/></svg>`,
   logo: html`<svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="var(--raise)" stroke="var(--line2)"/><circle cx="10" cy="16" r="3.4" fill="var(--accent)"/><circle cx="22" cy="9" r="3" fill="var(--done)"/><circle cx="22" cy="23" r="3" fill="var(--input)"/><path d="M13 15l6-4.5M13 17l6 4.5" stroke="var(--faint)" stroke-width="1.6"/></svg>`,
@@ -543,6 +558,7 @@ function commands() {
     { group: "View", keys: ["i"], label: "Convos on this computer: is the archive current, sync, relay, disk", run: () => set({ overlay: { kind: "convos" } }) },
     { group: "View", keys: ["u"], label: "Usage limits (5h, week) and each session's share", run: () => set({ overlay: { kind: "usage" } }) },
     { group: "View", keys: ["⇧", "L"], label: "Toggle light / dark", run: toggleTheme },
+    { group: "View", keys: [], label: "Settings: theme, connection", run: () => set({ overlay: { kind: "settings" } }) },
     { group: "View", keys: ["⌘", "K"], label: "Command palette", phone: false, run: () => set({ overlay: { kind: "palette" } }) },
     { group: "View", keys: ["?"], label: "Keyboard shortcuts", run: () => set({ overlay: { kind: "help" } }) },
   ];
@@ -561,6 +577,7 @@ async function needYou(sid = S.cur, ask = null) {
 }
 // a: the oldest open question; again: the next one
 const focusAsk = () => { const d = det(), list = d ? openAsks(d) : [], i = list.findIndex((a) => a.id === S.askFocus); return needYou(S.cur, list.length ? list[(i + 1) % list.length].id : null); };
+function setTheme(t) { const r = document.documentElement; if (t === "auto") delete r.dataset.theme; else r.dataset.theme = t; store("theme", t === "auto" ? null : t); paint(); }
 function toggleTheme() { const r = document.documentElement, next = r.dataset.theme === "light" ? "dark" : r.dataset.theme === "dark" ? "light" : matchMedia("(prefers-color-scheme: light)").matches ? "dark" : "light"; r.dataset.theme = next; store("theme", next); }
 
 function onKey(e) {
@@ -973,11 +990,11 @@ function refCandidates(q) {
   return all.filter((c) => !t || c.id.startsWith(t) || c.label.toLowerCase().includes(t)).slice(0, 8);
 }
 function Composer({ s, target, label }) {
-  const key = `${s.id}:${target || ""}`, ref = useRef(), [focus, setFocus] = useState(false), [pick, setPick] = useState(null);
+  const key = `${s.id}:${target || ""}`, ref = useRef(), [focus, setFocus] = useState(false), [pick, setPick] = useState(null), [typed, setTyped] = useState(false);
   const pending = S.attach[key] || [], picker = useRef(), lim = limitOf(s);
   const submit = () => { const text = (S.drafts[key] || "").trim(); if (!text && !pending.length) return; S.drafts[key] = ""; S.attach[key] = []; ref.current.value = ""; grow(); sendComment(text, target, ref.current.parentElement, pending); ref.current.blur(); };
   const paste = (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); attachImages(key, fs); } };
-  const grow = () => { const t = ref.current; if (t) { t.style.height = "auto"; t.style.height = Math.min(160, t.scrollHeight) + "px"; } };
+  const grow = () => { const t = ref.current; if (t) { t.style.height = "auto"; t.style.height = Math.min(160, t.scrollHeight) + "px"; setTyped(!!t.value.trim()); } };
   useEffect(() => { if (ref.current) { ref.current.value = S.drafts[key] || ""; grow(); } setPick(null); }, [key]);
   const cands = pick ? refCandidates(pick.q) : [];
   const watch = (t) => { const m = t.value.slice(0, t.selectionStart).match(/(^|\s)#([\w-]*)$/); setPick(m ? { q: m[2], at: t.selectionStart - m[2].length - 1, i: 0 } : null); };
@@ -1011,7 +1028,7 @@ function Composer({ s, target, label }) {
         onInput=${(e) => { S.drafts[key] = e.target.value; grow(); watch(e.target); }}
         onKeyDown=${keys} onPaste=${paste} />
       <span class="send">${K("⌘", "↵")} send · ${K("Esc")}</span>
-      <button class="sendbtn" title="Send" aria-label="Send" onMouseDown=${(e) => e.preventDefault()} onClick=${submit}>${G.send}</button>
+      <button class="sendbtn" title="Send" aria-label="Send" disabled=${!typed && !pending.length} onMouseDown=${(e) => e.preventDefault()} onClick=${submit}>${G.send}</button>
     </div>
   </div>`;
 }
@@ -1069,8 +1086,11 @@ function Center() {
 }
 
 // ---------------------------------------------------------------- overlays
+// a page opened from the phone's menu (or from Settings) is a sheet like the menu, with a chip back to where it came from
+const BACK = { menu: "Menu", settings: "Settings", palette: "Search" }, backTo = () => S.overlay?.from && BACK[S.overlay.from.kind];
+const BackChip = () => backTo() ? html`<button class="mback" onClick=${() => set({ overlay: S.overlay.from })}>${G.back}<span>${backTo()}</span></button>` : null;
 function Modal({ title, onClose, children, footer, wide }) {
-  return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && onClose()}><div class="modal" style=${wide ? "width:min(760px,94vw)" : ""}><header><span class="grow">${title}</span><${Hot} k="Esc">close<//><button class="mbtn" aria-label="Close" onClick=${onClose}>×</button></header>${children}${footer ? html`<footer>${footer}</footer>` : null}</div></div>`;
+  return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && onClose()}><div class="modal ${backTo() ? "sub" : ""}" style=${wide ? "width:min(760px,94vw)" : ""}><header><${BackChip} /><span class="grow">${title}</span><${Hot} k="Esc">close<//><button class="mbtn" aria-label="Close" onClick=${onClose}>×</button></header>${children}${footer ? html`<footer>${footer}</footer>` : null}</div></div>`;
 }
 
 // ←/→ step through every option, also those only the menu shows
@@ -1162,8 +1182,12 @@ function NewSession({ nest }) {
   <//>`;
 }
 
+// a phone opens its keyboard only for a focus inside the tap itself: a stand-in field takes the focus at once, and the search
+// field takes it over once drawn, so the menu's search box types on the first tap
+const typeAway = () => { const t = Object.assign(document.createElement("input"), { style: "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px", ariaHidden: "true" }); document.body.append(t); t.focus({ preventScroll: true }); setTimeout(() => t.remove(), 1000); };
 function Palette() {
-  const [q, setQ] = useState(""), [i, setI] = useState(0);
+  const [q, setQ] = useState(""), [i, setI] = useState(0), field = useRef();
+  useLayoutEffect(() => { if (S.overlay.typing) field.current.focus({ preventScroll: true }); }, []);
   const phone = NARROW.matches, sessions = ordered().map(({ s }, n) => ({ group: "Sessions", label: s.title, keys: n < 9 ? [String(n + 1)] : [], icon: s.status, run: () => go(s.id) }));
   const cmds = commands().filter((c) => c.run && c.when !== false && c.when !== null && c.when !== 0 && c.when !== "" && !(phone && c.phone === false)), all = phone ? [...cmds, ...sessions] : [...sessions, ...cmds];
   const list = all.filter((c) => !q || c.label.toLowerCase().includes(q.toLowerCase()) || c.group.toLowerCase().includes(q.toLowerCase()));
@@ -1176,8 +1200,9 @@ function Palette() {
     return false;
   });
   let last = null;
-  return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && set({ overlay: null })}><div class="modal palette">
-    <input autoFocus=${!phone} placeholder=${phone ? "Search commands and sessions" : "Type a command or session…"} value=${q} onInput=${(e) => { setQ(e.target.value); setI(0); }} />
+  return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && set({ overlay: null })}><div class="modal palette ${backTo() ? "sub" : ""}">
+    ${backTo() ? html`<header><${BackChip} /><span class="grow">Search</span><button class="mbtn" aria-label="Close" onClick=${() => set({ overlay: null })}>×</button></header>` : null}
+    <input ref=${field} autoFocus=${!phone} placeholder=${phone ? "Search commands and sessions" : "Type a command or session…"} value=${q} onInput=${(e) => { setQ(e.target.value); setI(0); }} />
     <div class="list">${list.map((c, n) => { const head = c.group !== last ? html`<div class="group">${c.group}</div>` : null; last = c.group; return html`${head}<div class="pi ${n === i ? "on" : ""}" onMouseMove=${() => setI(n)} onClick=${() => run(c)}>${c.icon ? html`<${SI} s=${c.icon} sm />` : null}<span class="grow">${c.label}</span>${c.keys?.map((k) => html`<kbd>${k}</kbd>`)}</div>`; })}${!list.length ? html`<div class="empty">Nothing matches.</div>` : null}</div>
   </div></div>`;
 }
@@ -1318,13 +1343,15 @@ function Overlay() {
   const o = S.overlay;
   if (!o) return null;
   if (o.kind === "new") return html`<${NewSession} nest=${o.nest || []} />`;
-  if (o.kind === "palette") return html`<${Palette} />`;
+  if (o.kind === "palette") return NARROW.matches ? html`<${Search} />` : html`<${Palette} />`;
   if (o.kind === "help") return html`<${Help} />`;
   if (o.kind === "status") return html`<${StatusPicker} item=${o.item} />`;
   if (o.kind === "look") return html`<${Look} />`;
   if (o.kind === "convos") return html`<${ConvosSheet} />`;
   if (o.kind === "usage") return html`<${UsageSheet} />`;
   if (o.kind === "phone") return html`<${Phone} />`;
+  if (o.kind === "settings") return html`<${Settings} />`;
+  if (o.kind === "menu") return html`<${Menu} />`;
   return null;
 }
 
@@ -1339,6 +1366,13 @@ function UsageChip() {
   const u = S.usage;
   if (!u?.limits.length) return null;
   return html`<button class="uchip" title="Usage limits and each session's share (u)" onClick=${() => set({ overlay: { kind: "usage" } })}>${u.limits.map((l, i) => html`<span class="ul ${i ? "wide" : ""}"><b>${limitName(l)}</b><span class="ubar"><span class=${l.percent >= 85 ? "near" : ""} style=${{ width: `${Math.min(100, l.percent)}%` }} /></span>${Math.round(l.percent)}%</span>`)}${K("u")}</button>`;
+}
+// on a phone the 5-hour limit shows as a small ring instead of the bars
+function UsageRing() {
+  const l = S.usage?.limits[0];
+  if (!l) return null;
+  const p = Math.min(100, l.percent);
+  return html`<button class="uring ${p >= 85 ? "near" : p >= 60 ? "warm" : ""}" title=${`${limitName(l)} limit ${Math.round(l.percent)}% used`} onClick=${() => set({ overlay: { kind: "usage" } })}><svg viewBox="0 0 28 28"><circle cx="14" cy="14" r="10.5" /><circle class="fill" cx="14" cy="14" r="10.5" stroke-dasharray=${`${p * 0.66} 66`} transform="rotate(-90 14 14)" /><text x="14" y="17.3" text-anchor="middle">${Math.round(l.percent)}</text></svg></button>`;
 }
 function SessionUsage({ s }) {
   const rows = (S.usage?.limits || []).map((l) => [l, l.sessions.find((x) => x.session === s.provider_session)]).filter(([, x]) => x);
@@ -1486,6 +1520,80 @@ function Phone() {
   <//>`;
 }
 
+// every way to "what needs you" without a question in view: the open question of the session that most recently needed you
+const needs = () => { const n = S.sessions.filter((s) => s.status === "input" && !s.closed).sort((a, b) => b.updated.localeCompare(a.updated))[0]; if (n) needYou(n.id); };
+
+// one list row: icon, label (with a second line), and whatever sits on the right; a row with run is a button
+const Li = ({ icon, label, sub, right, run, cls = "" }) => html`<${run ? "button" : "div"} class="li ${cls}" onClick=${run}>${typeof icon === "string" ? G[icon] : icon}<span class="lt">${label}${sub ? html`<small>${sub}</small>` : null}</span>${right != null ? html`<span class="v">${right}</span>` : null}<//>`;
+// Settings: everything about this device in one page (a sheet when opened from the phone's menu): theme, connection
+function Settings() {
+  const close = () => set({ overlay: null }), n = S.net, lan = n?.client === "lan";
+  const theme = document.documentElement.dataset.theme || "auto", rel = (t) => t ? `${ago(t)} ago` : "";
+  useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
+  return html`<${Modal} title="Settings" onClose=${close}><div class="mbody settings">
+    <h5>Appearance</h5>
+    <div class="list"><${Li} icon="moon" label="Theme" right=${html`<span class="seg">${["auto", "light", "dark"].map((t) => html`<button class=${theme === t ? "on" : ""} onClick=${() => setTheme(t)}>${t[0].toUpperCase() + t.slice(1)}</button>`)}</span>`} /></div>
+    <h5>Connection</h5>
+    <div class="list">${lan ? html`
+      <${Li} icon="lock" label="Home network · encrypted" sub=${`${n.ip}:${n.port} · ${S.conn ? "live" : "reconnecting…"}`} right=${html`<span class="dot ${S.conn ? "on" : ""}" />`} />
+      ${n.device ? html`<${Li} icon="device" label="This device" sub=${`${n.device.name} · paired ${rel(n.device.paired)}`} />` : null}`
+      : html`<${Li} icon="lock" label="This computer" sub=${n?.lan ? `Also on the home network at ${n.ip}:${n.port}` : "Localhost only"} />
+      <${Li} icon="device" label="Phones and tablets" sub="Pair a phone, see and disconnect devices" right=${G.chev} run=${() => set({ overlay: { kind: "phone", from: S.overlay } })} />`}
+    </div>
+  </div><//>`;
+}
+// the phone's menu, a sheet over the page: the frequent actions as tiles, then this session's actions, then the rest and Settings
+const cmd = (label) => commands().find((c) => c.label.startsWith(label) && ![false, null, 0, "", undefined].includes(c.when));
+// closing a sheet steps back in history on a phone; whatever its item opens waits until that has landed
+const run = (fn) => () => { if (history.state?.ov) addEventListener("popstate", () => setTimeout(fn, 0), { once: true }); else setTimeout(fn, 0); set({ overlay: null }); };
+// the open session's actions, as the menu and the phone's search list them
+function sessionActions(s) {
+  const resume = cmd("Resume session"), stop = cmd("Stop session"), restart = s.agent && cmd("Restart session"), shut = cmd(s.closed ? "Reopen" : "Close session");
+  return [{ icon: "chat", label: "Comment on the session", run: run(sessionChat) }, { icon: "archive", label: "Archive finished rows", run: run(() => archive(true)) },
+    resume && { icon: "play", label: "Resume", run: run(resume.run) }, stop && { icon: "stop", label: "Stop", run: run(stop.run) },
+    restart && { icon: "restart", label: "Restart on its conversation", sub: "Applies an agent update", run: run(restart.run) },
+    shut && { icon: "close", label: s.closed ? "Reopen session" : "Close session", right: s.closed ? null : "keeps its board", cls: s.closed ? "" : "danger", run: run(shut.run) }].filter(Boolean);
+}
+// a phone's search: the menu's rows (sessions with what they are doing, the open session's actions, orchestrate's pages), filtered as you type
+const hit = (t, q) => { const k = q ? t.toLowerCase().indexOf(q.toLowerCase()) : -1; return k < 0 ? t : html`${t.slice(0, k)}<mark>${t.slice(k, k + q.length)}</mark>${t.slice(k + q.length)}`; };
+const doing = (x) => x.status === "input" ? "needs you" : x.status === "working" && x.activity ? x.activity.text : x.status === "blocked" && x.why ? x.why : `${base(x.cwd)} · ${ago(x.updated)}`;
+function Search() {
+  const [q, setQ] = useState(""), field = useRef(), s = cur(), board = s && S.pane !== "sessions", deeper = (kind) => () => set({ overlay: { kind, from: S.overlay } });
+  useLayoutEffect(() => { if (S.overlay.typing) field.current.focus({ preventScroll: true }); }, []);
+  const groups = [["Sessions", ordered().map(({ s: x }) => ({ icon: html`<${SI} s=${x.status} sm />`, label: x.title, sub: doing(x), right: G.chev, run: run(() => go(x.id)) }))],
+    [board && html`This session · <b>${s.title}</b>`, board ? sessionActions(s) : []],
+    ["Orchestrate", [{ icon: "plus", label: "New session", run: run(newSession) }, { icon: "eye", label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: run(() => set({ closed: !S.closed })) },
+      { icon: "db", label: "Convos archive", right: G.chev, run: deeper("convos") }, { icon: "gauge", label: "Usage", sub: "5h and week limits, each session's share", right: G.chev, run: deeper("usage") },
+      { icon: "gear", label: "Settings", sub: "Theme, connection", right: G.chev, run: deeper("settings") }]]].map(([h, rows]) => [h, rows.filter((x) => !q || x.label.toLowerCase().includes(q.toLowerCase()))]).filter(([, rows]) => rows.length);
+  useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); set({ overlay: null }); return true; } if (e.key === "Enter" && groups.length) { e.preventDefault(); groups[0][1][0].run(); return true; } return false; });
+  return html`<${Modal} title="Search" onClose=${() => set({ overlay: null })}>
+    <label class="msearch on">${G.search}<input ref=${field} type="search" enterkeyhint="go" placeholder="Sessions and actions" value=${q} onInput=${(e) => setQ(e.target.value)} />${q ? html`<button class="clr" aria-label="Clear" onClick=${(e) => { e.preventDefault(); setQ(""); field.current.focus(); }}>×</button>` : null}</label>
+    <div class="mbody settings">${groups.map(([h, rows]) => html`<h5>${h}</h5><div class="list">${rows.map((x) => html`<${Li} ...${x} label=${hit(x.label, q)} />`)}</div>`)}${!groups.length ? html`<div class="empty">Nothing matches "${q}".</div>` : null}</div>
+  <//>`;
+}
+function Menu() {
+  const s = cur(), d = det(), board = s && S.pane !== "sessions", needing = S.sessions.filter((x) => x.status === "input" && !x.closed).length, asks = d ? openAsks(d).length : 0;
+  const swap = (kind) => () => set({ overlay: { kind, from: { kind: "menu" } } }), sheet = useRef(), pull = useRef(null);
+  // the handle means it: pulled down from its top, the sheet follows the finger and closes past 80 px, or springs back
+  const touch = { onTouchStart: (e) => { pull.current = sheet.current.scrollTop <= 0 ? { y: e.touches[0].clientY, dy: 0 } : null; sheet.current.style.transition = "none"; },
+    // a pull owns the gesture: the page behind neither scrolls along nor refreshes
+    onTouchMove: (e) => { const g = pull.current; if (g) sheet.current.style.transform = `translateY(${g.dy = Math.max(0, e.touches[0].clientY - g.y)}px)`; if (g?.dy > 0 && e.cancelable) e.preventDefault(); },
+    onTouchEnd: () => { const g = pull.current; pull.current = null; if (g?.dy > 80) return set({ overlay: null }); Object.assign(sheet.current.style, { transition: "transform .2s ease", transform: "" }); } };
+  const tile = (icon, label, fn, badge = 0) => html`<button class="tile" disabled=${!fn} onClick=${fn && run(fn)}>${badge ? html`<span class="badge">${badge}</span>` : null}${G[icon]}<span>${label}</span></button>`;
+  useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); set({ overlay: null }); return true; } return false; });
+  return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && set({ overlay: null })} onTouchMove=${(e) => e.target === e.currentTarget && e.cancelable && e.preventDefault()}><div class="modal msheet" ref=${sheet} ...${touch}>
+    <div class="grab" />
+    <button class="msearch" onClick=${() => { typeAway(); set({ overlay: { kind: "palette", from: { kind: "menu" }, typing: true } }); }}>${G.search}Search actions and sessions</button>
+    <div class="tiles">${tile("plus", "New session", newSession)}${tile("answer", "Answer", asks ? () => focusAsk() : needing ? needs : null, asks || needing)}${tile("chat", "Comment", s ? sessionChat : null)}${tile("gauge", "Usage", swap("usage"))}</div>
+    ${board ? html`<h5>This session · <b>${s.title}</b></h5><div class="list">${sessionActions(s).slice(1).map((x) => html`<${Li} ...${x} />`)}</div>` : null}
+    <div class="list">
+      <${Li} icon="db" label="Convos archive" right=${G.chev} run=${swap("convos")} />
+      <${Li} icon="eye" label=${S.closed ? "Hide closed sessions" : "Show closed sessions"} run=${run(() => set({ closed: !S.closed }))} />
+      <${Li} icon="gear" label="Settings" right=${G.chev} run=${swap("settings")} />
+    </div>
+  </div></div>`;
+}
+
 function Footer() {
   const it = selected(), d = det();
   return html`<footer class="foot">
@@ -1503,15 +1611,16 @@ function App() {
   // on a phone the top bar leads back out of the pane: from a row or the session chat to the board, from the board to the sessions
   const deep = NARROW.matches && S.pane !== "sessions", s = cur();
   return html`<div class="shell">
-    <div class="top">
+    <div class="top ${deep ? "deep" : ""}">
       ${deep ? html`<button class="mback" onClick=${up}>${G.back}<span>${S.pane === "detail" && s ? s.title : "Sessions"}</span></button>` : html`<div class="brand">${G.logo}<span>Orchestrate</span></div>`}
-      ${needing.length ? html`<button class="attention" title="Go to what needs you" onClick=${() => needYou(needing.find((s) => s.id === S.cur)?.id || needing[0].id)}><${SI} s="input" sm /><span class="n">${needing.length}</span><span class="long">${needing.length === 1 ? "session needs" : "sessions need"} you</span></button>` : null}
+      ${needing.length ? html`<button class="attention" title="Go to what needs you" onClick=${() => needYou(needing.find((s) => s.id === S.cur)?.id || needing[0].id)}><${SI} s="input" sm /><span class="n">${needing.length}</span><span class="mlabel">needs you</span><span class="long">${needing.length === 1 ? "session needs" : "sessions need"} you</span></button>` : null}
       <span class="spacer" />
-      <${UsageChip} />
+      ${S.conn ? null : html`<span class="mconn">${G.wifi}Reconnecting</span>`}
+      <${UsageChip} /><${UsageRing} />
       <${NetSwitch} />
       <button class="btn wide" onClick=${() => set({ overlay: { kind: "palette" } })}>Commands ${K("⌘", "K")}</button>
-      <button class="btn mmore" title="Commands" onClick=${() => set({ overlay: { kind: "palette" } })}>${G.more}</button>
-      <button class="btn" title="New session (n)" onClick=${() => set({ overlay: { kind: "new" } })}><span class="mbtn">${G.plus}</span><span class="wide">New session ${K("n")}</span></button>
+      <button class="btn mmore" title="Menu" aria-label="Menu" onClick=${() => set({ overlay: { kind: "menu" } })}>${G.menu}</button>
+      <button class="btn mnew" title="New session (n)" onClick=${() => set({ overlay: { kind: "new" } })}><span class="mbtn">${G.plus}</span><span class="wide">New session ${K("n")}</span></button>
       <button class="btn wide" onClick=${() => set({ overlay: { kind: "help" } })}>${K("?")}</button>
     </div>
     <div class="main pane-${S.pane}"><${Sidebar} />${(() => { const s = cur(), d = det(); return html`<${Center} />${s && d ? html`<${Detail} s=${s} d=${d} />` : html`<aside class="detail" />`}`; })()}</div>

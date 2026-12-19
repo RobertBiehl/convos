@@ -394,5 +394,14 @@ fingerprint, and the connected devices.
 On a narrow screen the IDE shows one pane at a time: sessions, a session's board, then a row or the
 session chat. The back arrow and the browser's back gesture step out, and a preview or dialog closes
 first; panes slide in and out like a native app. Answer buttons are full width, the composer has a send
-button, and a question card ends in **Next question ›** (or **Next: SESSION**). The keyboard's commands are
-behind **⋯** in the top bar: the command palette as a bottom sheet, without the keyboard-only entries.
+button (grey until there is text or an image), and a question card ends in **Next question ›** (or **Next: SESSION**). The top bar keeps only the way back
+(a chip), the needs-you chip, the 5-hour usage as a small ring, and the menu, and scrolls sideways if it still
+does not fit; the connection shows there only while it is down (**Reconnecting**). The menu is a sheet: **New
+session**, **Answer**, **Comment** and **Usage** as tiles, then the open session's actions (archive finished rows,
+resume, stop, restart, close), then the Convos archive, closed sessions and **Settings**. Pulling the sheet down
+by its handle closes it, and the page behind stays put. One tap on its search field opens **Search** ready to type:
+the same lists, grouped as sessions (with what each is doing), the open session's actions and orchestrate's pages,
+filtered as you type (Enter opens the first hit). The desktop command palette, with its shortcuts and desktop-only
+commands, stays on the desktop. Pages opened from the menu (Search, Usage, the Convos archive, Settings) are sheets
+too, with a **‹ Menu** chip back; one opened from Search or Settings leads back there. **Settings** holds the theme (Auto / Light / Dark) and the connection: the address and this device on a
+phone, or the way to **Phones and tablets** on the computer.

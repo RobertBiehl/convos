@@ -100,11 +100,11 @@ def lan_switch():
     threading.Thread(target=httpd.serve_forever, daemon=True, name="orchestrate-lan").start()
     SERVER.update(lan=httpd, lan_ip=ip)
 
-def network(local):
+def network(local, device=None):
     """The network setting as the IDE shows it. Only this computer's own tabs get the pairing link and the devices, never the LAN."""
     on, ip, port, now = SERVER["lan_on"], SERVER["lan_ip"], SERVER["port"], time.time()
     devices = [dict(id=did, name=d["name"], ip=SERVER["seen"].get(did, (0, d["ip"]))[1], paired=d["paired"], seen=SERVER["seen"].get(did, (None,))[0], live=SERVER["live"][did]) for did, d in SERVER["devices"].items()]
-    return dict(lan=on, ip=ip, port=port, client="local" if local else "lan", error=SERVER["lan_error"], secure=True) | (dict(url=ip and f"https://{ip}:{port}/?t={SERVER['lan_token']}", fingerprint=ip and SERVER["fingerprint"], devices=sorted(devices, key=lambda d: d["paired"]), tabs=SERVER["live"]["local"], now=now) if local else {})
+    return dict(lan=on, ip=ip, port=port, client="local" if local else "lan", error=SERVER["lan_error"], secure=True) | ({"device": {k: SERVER["devices"][device][k] for k in ("name", "paired")}} if device in SERVER["devices"] else {}) | (dict(url=ip and f"https://{ip}:{port}/?t={SERVER['lan_token']}", fingerprint=ip and SERVER["fingerprint"], devices=sorted(devices, key=lambda d: d["paired"]), tabs=SERVER["live"]["local"], now=now) if local else {})
 
 def set_network(body):
     """Turn the LAN on or off, make a new pairing link, or disconnect one device or all (which also makes a new link)."""
@@ -330,7 +330,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/collab": return self.send(200, collab())
         if path == "/api/convos": return self.send(200, overview.overview(query.get("fresh") == "1"))
         if path == "/api/codex/resets": return self.send(200, runtime.codex_resets())
-        if path == "/api/network": return self.send(200, network(not self.lan))
+        if path == "/api/network": return self.send(200, network(not self.lan, self.lan and self.device()))
         if path == "/api/usage": return self.send(200, transcripts.usage())
         if path == "/api/stream": return self.stream()
         self.send(404, {"error": "not found"})
