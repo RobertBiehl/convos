@@ -19,6 +19,11 @@ BODY_LIMIT = 96 << 20  # comment images travel base64-encoded in the request
 SERVER = dict(token=None, port=None, boot=secrets.token_hex(4), lan=None, lan_ip=None, lan_on=False, lan_token=None, lan_error=None, devices={}, seen={}, live=collections.Counter(), shown=set(), fingerprint=None)
 
 def info_path(): return store.root()/"server.json"
+# the user's order of the sessions in the list (dragged into place), the same on every device; ids not in it follow by creation
+def order_path(): return store.root()/"order.json"
+def order():
+    try: return [x for x in json.loads(order_path().read_text()) if isinstance(x, str)]
+    except (OSError, ValueError): return []
 
 # the home network: off unless the user turns it on in the IDE, and then an HTTPS listener on the one address this computer uses
 # toward its router. Its link only pairs: each phone that opens it gets a device key of its own (the file keeps only its hash), so
@@ -425,7 +430,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally: (SERVER["live"].subtract([who]), SERVER["shown"].discard((who, tab)))
 
     def events(self):
-        seen, metas, beat, current, tick, spend = {}, {}, time.monotonic(), None, 0, None
+        seen, metas, beat, current, tick, spend, ordered = {}, {}, time.monotonic(), None, 0, None, None
         while True:
             events = []
             # a device's stream ends once the user disconnects it or turns the LAN off
@@ -434,6 +439,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # the account's usage limits and each session's share of them, every 5s once they change (every second until they first arrive)
             if tick % (20 if spend and spend["limits"] else 4) == 0 and (u := transcripts.usage()) != spend: (events.append(("usage", u)), spend := u)
             tick += 1
+            # a new order, from any device's drag, reaches every open list
+            if (o := order()) != ordered: (events.append(("order", o)), ordered := o)
             for sid in store.session_ids():
                 try: mtime = (store.sdir(sid)/"view.json").stat().st_mtime_ns
                 except OSError: continue
@@ -458,6 +465,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n) or b"{}")
             path = urllib.parse.urlparse(self.path).path
             if path == "/api/act": return self.send(200, act(body))
+            if path == "/api/order": return (store.core.atomic_json(order_path(), [str(x) for x in body["ids"]][:1000]), self.send(200, dict(ok=True)))[1]
             if path == "/api/convos/sync": return self.send(200, overview.start_sync(bool(body.get("local_only"))))
             # who may reach this server is decided at the computer, never from the network it would open to
             if path == "/api/network": return self.send(403, {"error": "Change the network setting on the computer itself"}) if self.lan else (set_network(body), self.send(200, network(True)))[1]

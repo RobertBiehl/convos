@@ -279,6 +279,7 @@ archive data.
 `~/.convos/orchestrate/heard.json` records how far each provider transcript has been read for
 the user's words (✓✓ received). After a restart the server resumes from there, as long as the file
 is still the same one, instead of reading transcripts of a gigabyte or more from the start.
+`~/.convos/orchestrate/order.json` keeps the order you dragged the sessions into (a setting, not archive data).
 
 ## The IDE
 
@@ -290,6 +291,11 @@ Anything new on an archived row (a status change, comment, result, question) bri
 Agents archive too, but only a finished tree (done or skipped, no open questions) whose rows
 you have all read since they last changed; such rows show *archived by* the agent, and only you
 bring rows back.
+
+**Session order.** Drag a session in the list to move it: with a mouse it lifts after a few pixels, on a phone after holding
+it still for a moment (a swipe still scrolls). Its sub-sessions move with it, it stays among its siblings, the others slide
+apart around a dashed slot where it will land, and Escape puts it back. The order is the same on every device and reaches open
+lists at once; sessions you never moved follow by creation, so a new one appears at the end.
 
 **ETAs.** A row with an ETA shows it in its tail and in the item pane while it is planned, working, or
 blocked; once it passes, the row shows how far past it is, in red. The agent is also sent one notice
