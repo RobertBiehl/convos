@@ -188,6 +188,14 @@ available channel. Whatever cannot be pushed stays pending for `inbox`.
 | Joined Claude Code | the session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), recorded by the agent's own CLI calls |
 | Joined Codex | `codex queue --thread ID --message TEXT`; the thread takes it at its next turn, and the comment shows *queued in Codex* until then. Orchestrate also gets the thread that turn: a thread collab runs as a managed worker gets a collab wake (one turn with collab's own model and sandbox), and an interactive thread (started by the Codex TUI) is resumed by Codex's local daemon (`codex queue --resume`, after `codex app-server daemon start`). A thread another program drives with `codex exec` is not resumed, because the daemon keeps a resumed thread's write lock and would lock that program out; its messages wait for its next turn |
 
+**Starting agents.** The IDE server starts agents with the tools your shell finds. A server that
+launchd or a bare environment started gets only `/usr/bin:/bin`, so at startup the server takes your
+interactive login shell's `PATH` (Homebrew, nvm, `~/.local/bin`), then its own, then `/opt/homebrew/bin`,
+`/usr/local/bin` and `~/.local/bin`. An agent that still cannot start (its CLI not found, its folder
+gone) shows the reason on its session, in the list and the session panel (`cannot start: No such file or
+directory: agy`). Your words stay queued, and orchestrate starts the agent again once the tool and the
+folder are there.
+
 **Antigravity mid-turn.** Antigravity reads its stdin only between turns, even with `queuedMessages`
 set to `send-immediately`, and one turn can chain `schedule` waits for hours. So orchestrate holds your
 words for a busy Antigravity agent and cuts its turn short instead: at once while it waits in `schedule`,

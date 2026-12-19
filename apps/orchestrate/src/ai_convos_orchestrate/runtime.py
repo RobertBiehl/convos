@@ -250,6 +250,26 @@ def event(line):
     try: return json.loads(line)
     except ValueError: return None
 
+def login_path():
+    """Agents' tools live where the user's shell finds them (Homebrew, nvm, ~/.local/bin), but a server started by launchd or from a bare
+    environment gets /usr/bin:/bin. Before anything starts, PATH becomes the user's interactive login shell's, then what this process
+    had, then the usual tool folders."""
+    try: out = subprocess.run([os.environ.get("SHELL") or "/bin/zsh", "-ilc", 'printf "\n<path>%s</path>" "$PATH"'], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError): out = ""
+    shell = (m[1] if (m := re.search(r"<path>(.*?)</path>", out)) else "").split(":")
+    os.environ["PATH"] = ":".join(dict.fromkeys(d for d in [*shell, *os.environ.get("PATH", "").split(":"), "/opt/homebrew/bin", "/usr/local/bin", str(Path.home()/".local/bin")] if d))
+
+def startable(meta):
+    """The session's agent can start: its tool is on PATH and its folder is there."""
+    return bool(shutil.which(command(meta["id"], meta, False)[0]) and os.path.isdir(meta["cwd"]))
+
+def popen(sid, cmd, **kw):
+    """Start an agent's process. One that cannot start (its tool not on PATH, its folder gone) says why on its session."""
+    try: return subprocess.Popen(cmd, **kw)
+    except OSError as error:
+        if (store.load(sid)["runtime"] or {}).get("error") != (why := f"cannot start: {error.strerror}: {error.filename}" if error.filename else f"cannot start: {error}"): set_runtime(sid, "failed", error=why)
+        raise
+
 def set_runtime(sid, state, **extra):
     s = store.load(sid)
     if (s["runtime"] or {}).get("state") != state or extra: store.emit(sid, "runtime", "orchestrate", runtime=dict(state=state, **extra))
@@ -327,7 +347,7 @@ def turn(sid, s, text):
     first = not (s["runtime"] or {}).get("started") or meta["provider"] == "codex" and not meta.get("provider_session")
     (d/"prompt.md").write_text(f"{preamble(sid, meta)}\n\n{text}" if first else text)
     with open(d/"prompt.md", "rb") as prompt, open(d/"stdout.jsonl", "wb") as out, open(d/"stderr.log", "ab") as log:
-        proc = subprocess.Popen(command(sid, meta, bool(meta.get("provider_session"))), cwd=meta["cwd"], stdin=prompt, stdout=out, stderr=log, env=child_env(sid), start_new_session=True)
+        proc = popen(sid, command(sid, meta, bool(meta.get("provider_session"))), cwd=meta["cwd"], stdin=prompt, stdout=out, stderr=log, env=child_env(sid), start_new_session=True)
     follow(sid, dict(pid=proc.pid, proc=proc, busy=True, stdin=None), 0)
     set_runtime(sid, "working", started=True, pid=proc.pid)
 
@@ -345,7 +365,7 @@ def launch(sid, meta, resume):
     own = os.open(fifo, os.O_RDWR)
     try:
         with open(d/"stdout.jsonl", "wb") as out, open(d/"stderr.log", "ab") as log:
-            proc = subprocess.Popen(cmd := command(sid, meta, resume), cwd=meta["cwd"], stdin=own, stdout=out, stderr=log, env=child_env(sid), start_new_session=True)
+            proc = popen(sid, cmd := command(sid, meta, resume), cwd=meta["cwd"], stdin=own, stdout=out, stderr=log, env=child_env(sid), start_new_session=True)
     finally: os.close(own)
     hold(sid, proc.pid, proc, 0, False)
     PROCS[sid].update(provider=meta["provider"], bypassable="--allow-dangerously-skip-permissions" in cmd, version=antigravity_version() if meta["provider"] == "antigravity" else claude_version())
@@ -739,7 +759,7 @@ def deliver(sid, again=(), lead=None):
         if meta["origin"] == "gui":
             at = time.time()
             try: start(sid, text, cut=any(w["actor"] == "user" or w["type"] in ("answer", "dismissed") for w in found))
-            except Unreachable as error: return wait(sid, ids, str(error))
+            except (Unreachable, OSError) as error: return wait(sid, ids, str(error))
             route = "stdin"
         elif not (route := channels.push(sid, meta, text)): return wait(sid, ids, "its terminal agent cannot be reached")
         store.emit(sid, "deliver", "orchestrate", ids=ids, channel=route)

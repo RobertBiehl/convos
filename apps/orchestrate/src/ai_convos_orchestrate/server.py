@@ -684,6 +684,8 @@ def retry_delivery(sid, s):
     if s["session"]["origin"] != "gui": return channels.reachable(s)
     # A local signal can arrive with the server down. Route it here, never from a producer process.
     follow = any((p.get("notice") or "").startswith(("signal:", "wake:")) for p in pending)
+    # an agent that could not start tries again once its tool and folder are there, and not before
+    if (s["runtime"] or {}).get("error") and not runtime.alive(sid): return runtime.startable(s["session"])
     return transcripts.limit(s["session"]) or (follow and not runtime.busy(sid))
 
 def pump():
@@ -747,6 +749,7 @@ def free_port(preferred, wait=6):
         time.sleep(0.25)
 
 def serve(port=7311, open_browser=True):
+    runtime.login_path()
     store.core.secure_dir(store.root())
     try: token = json.loads(info_path().read_text())["token"]
     except (OSError, ValueError, KeyError): token = secrets.token_urlsafe(24)
