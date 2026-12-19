@@ -5,44 +5,71 @@ the launch URL), a loopback Host header, and, for writes, a custom header no cro
 The user can turn on a second listener on this computer's home-network IPv4 address (a phone on the
 same Wi-Fi): it has its own token, answers private addresses only, and cannot change the network setting.
 """
-import base64, collections, faulthandler, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, shlex, shutil, signal, socket, subprocess, sys, threading, time, urllib.parse, webbrowser
+import base64, collections, concurrent.futures, faulthandler, getpass, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, shlex, shutil, signal, socket, subprocess, sys, threading, time, urllib.parse, webbrowser
 from pathlib import Path
 from . import store, runtime, channels, overview, transcripts
 
 WEB = Path(__file__).with_name("web")
 STATIC = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/vendor/preact-htm.js": "vendor/preact-htm.js", "/vendor/qrcode.js": "vendor/qrcode.js", "/sw.js": "sw.js", "/manifest.webmanifest": "manifest.webmanifest", **{f"/icon-{n}.png": f"icon-{n}.png" for n in (180, 192, 512)}}
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json", ".png": "image/png"}
-SAFE_INLINE = re.compile(r"^(image/(png|jpeg|gif|webp|avif)|application/pdf|text/plain|text/markdown|text/html|application/json|video/(mp4|webm|ogg|quicktime)|audio/mpeg)$")
+SAFE_INLINE = re.compile(r"^(image/(png|jpeg|gif|webp|avif|svg\+xml)|application/pdf|text/plain|text/markdown|text/html|application/json|video/(mp4|webm|ogg|quicktime)|audio/mpeg)$")
 # an agent's HTML page runs its own scripts (tooltips, tables) in an opaque origin: no cookie, no API, no other result
 PAGE = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
 BODY_LIMIT = 96 << 20  # comment images travel base64-encoded in the request
-SERVER = dict(token=None, port=None, boot=secrets.token_hex(4), lan=None, lan_ip=None, lan_on=False, lan_token=None, lan_error=None, devices={}, seen={}, live=collections.Counter(), shown=set(), fingerprint=None)
+SERVER = dict(token=None, port=None, boot=secrets.token_hex(4), lan=None, lan_ip=None, lan_on=False, lan_token=None, lan_token_at=0, lan_error=None, host=None, devices={}, seen={}, live=collections.Counter(), shown=set(), fingerprint=None)
 
 def info_path(): return store.root()/"server.json"
+# the order you gave the session list; sessions you never moved follow it, oldest first
+def order_path(): return store.root()/"order.json"
+def order(): return json.loads(order_path().read_text()) if order_path().exists() else []
+# groups in the session list are the user's alone: no agent sees them and a group sends nothing. A session's top-level ancestor
+# decides its group, so a child stays with its parent. groups.json: {groups: [{id, name}], of: {session: group}}
+def groups_path(): return store.root()/"groups.json"
+def groups(): return json.loads(groups_path().read_text()) if groups_path().exists() else dict(groups=[], of={})
+def set_groups(body):
+    names = {g["id"]: " ".join(g["name"].split()) for g in body["groups"]}
+    if len(names) != len(body["groups"]) or not all(re.fullmatch(r"g[0-9a-f]{6}", k) and 0 < len(n) <= 60 for k, n in names.items()): raise ValueError("Each group takes its own id and a name of 1 to 60 characters")
+    store.core.atomic_json(groups_path(), dict(groups=[dict(id=k, name=n) for k, n in names.items()], of={k: g for k, g in body["of"].items() if re.fullmatch(r"o[0-9a-f]{11}", k) and g in names}))
+    return groups()
+# what the board shows, the same on every device: the context bar in the session list and in the session's panel, its tick where the
+# agent auto-compacts and its dotted one for idle compaction, the usage limits in the top bar (Anthropic is asked for them only while
+# this is on), and each session's estimated share of them. settings.json keeps what the user changed.
+SETTINGS = dict(list_context=False, panel_context=True, compact_mark=True, idle_mark=False, usage=True, usage_share=False)
+def settings_path(): return store.root()/"settings.json"
+def settings(): return {**SETTINGS, **(json.loads(settings_path().read_text()) if settings_path().exists() else {})}
+def set_settings(changes):
+    if not changes or not changes.keys() <= SETTINGS.keys() or not all(isinstance(v, bool) for v in changes.values()): raise ValueError(f"Settings are on or off: {', '.join(SETTINGS)}")
+    store.core.atomic_json(settings_path(), {k: v for k, v in {**settings(), **changes}.items() if v != SETTINGS[k]})
+    return settings()
 
 # the home network: off unless the user turns it on in the IDE, and then an HTTPS listener on the one address this computer uses
-# toward its router. Its link only pairs: each phone that opens it gets a device key of its own (the file keeps only its hash), so
-# the user sees every device and disconnects one, or all, without touching this computer's tabs.
+# toward its router. Its link only pairs, one device within 15 minutes: that phone gets a device key of its own (the file keeps only
+# its hash), so the user sees every device and disconnects one, or all, without touching this computer's tabs.
 def net_path(): return store.root()/"network.json"
 def net_settings():
-    try: return {"devices": {}, **json.loads(net_path().read_text())}
-    except (OSError, ValueError): return dict(lan=False, token=None, devices={})
+    try: return {"devices": {}, "token_at": 0, **json.loads(net_path().read_text())}
+    except (OSError, ValueError): return dict(lan=False, token=None, token_at=0, devices={})
 
 def net_save(s):
     store.core.atomic_json(net_path(), s)
     os.chmod(net_path(), 0o600)
-    SERVER.update(lan_on=s["lan"], lan_token=s["token"], devices=s["devices"])
+    SERVER.update(lan_on=s["lan"], lan_token=s["token"], lan_token_at=s["token_at"], devices=s["devices"])
 
 def digest(secret): return hashlib.sha256(secret.encode()).hexdigest()
 UA = (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Macintosh", "Mac"), ("Windows", "Windows"), ("Linux", "Linux"))
 BROWSER = (("EdgA", "Edge"), ("Edg/", "Edge"), ("SamsungBrowser", "Samsung Internet"), ("FxiOS", "Firefox"), ("Firefox", "Firefox"), ("CriOS", "Chrome"), ("Chrome", "Chrome"), ("Safari", "Safari"))
 def device_name(ua): return f"{next((n for k, n in UA if k in ua), 'Device')} ({next((n for k, n in BROWSER if k in ua), 'browser')})"
 
-def pair(ua, ip):
-    """A device opened the pairing link: it gets its own key, returned as its cookie value."""
-    did, secret, s = secrets.token_hex(6), secrets.token_urlsafe(24), net_settings()
-    net_save({**s, "devices": {**s["devices"], did: dict(hash=digest(secret), name=device_name(ua), ip=ip, paired=store.now())}})
-    return f"{did}.{secret}"
+NET_FILE, LINK_TTL = threading.Lock(), 900
+def fresh(s): return {**s, "token": secrets.token_urlsafe(24), "token_at": time.time()}
+def pair(token, ua, ip):
+    """A device opened a pairing link. The current link, under 15 minutes old, pairs it: it gets its own key, returned as its cookie
+    value, and the link is used up (the dialog shows the next). A used, replaced or stale link pairs nobody: None."""
+    with NET_FILE:
+        if not (SERVER["lan_token"] and time.time() - SERVER["lan_token_at"] < LINK_TTL and hmac.compare_digest(token, SERVER["lan_token"])): return None
+        did, secret, s = secrets.token_hex(6), secrets.token_urlsafe(24), net_settings()
+        net_save(fresh({**s, "devices": {**s["devices"], did: dict(hash=digest(secret), name=device_name(ua), ip=ip, paired=store.now())}}))
+        return f"{did}.{secret}"
 
 PRIVATE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 def tls_context(ip):
@@ -69,10 +96,13 @@ def tls_context(ip):
     usage = lambda ca: x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False, data_encipherment=False, key_agreement=False, key_cert_sign=ca, crl_sign=ca, encipher_only=False, decipher_only=False)
     try: ca, ca_key = x509.load_pem_x509_certificate((tls/"ca-cert.pem").read_bytes()), serialization.load_pem_private_key((tls/"ca-key.pem").read_bytes(), None)
     except (OSError, ValueError): ca = None
+    # a name constraint binds only the kinds of name it lists: one that lists no domain lets the CA vouch for any website, so a CA
+    # made before domains were barred (permitted to the reserved .invalid only) is replaced, and phones install the new one
+    if ca and not any(isinstance(n, x509.DNSName) for n in ca.extensions.get_extension_for_class(x509.NameConstraints).value.permitted_subtrees): ca = None
     if not ca:
         ca_key = ec.generate_private_key(ec.SECP256R1())
         ca = make("Convos Orchestrate local CA", x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Convos Orchestrate local CA")]), ca_key, ca_key, 3650, (x509.BasicConstraints(ca=True, path_length=0), True), (usage(True), True),
-                  (x509.NameConstraints(permitted_subtrees=[x509.IPAddress(ipaddress.ip_network(n)) for n in PRIVATE], excluded_subtrees=None), True))
+                  (x509.NameConstraints(permitted_subtrees=[*(x509.IPAddress(ipaddress.ip_network(n)) for n in PRIVATE), x509.DNSName("invalid")], excluded_subtrees=None), True))
         save("ca-", ca_key, ca)
     try: cert = x509.load_pem_x509_certificate((tls/"cert.pem").read_bytes())
     except (OSError, ValueError): cert = None
@@ -119,15 +149,87 @@ def lan_switch():
 def network(local, device=None):
     """The network setting as the IDE shows it. Only this computer's own tabs get the pairing link and the devices, never the LAN."""
     on, ip, port, now = SERVER["lan_on"], SERVER["lan_ip"], SERVER["port"], time.time()
+    if local and on and now - SERVER["lan_token_at"] > LINK_TTL - 60:  # the link shown has a minute left at least
+        with NET_FILE: net_save(fresh(net_settings()))
     devices = [dict(id=did, name=d["name"], ip=SERVER["seen"].get(did, (0, d["ip"]))[1], paired=d["paired"], seen=SERVER["seen"].get(did, (None,))[0], live=SERVER["live"][did]) for did, d in SERVER["devices"].items()]
-    return dict(lan=on, ip=ip, port=port, client="local" if local else "lan", error=SERVER["lan_error"], secure=True, ca=SERVER.get("ca_fingerprint")) | ({"device": {k: SERVER["devices"][device][k] for k in ("name", "paired")}} if device in SERVER["devices"] else {}) | (dict(url=ip and f"https://{ip}:{port}/?t={SERVER['lan_token']}", fingerprint=ip and SERVER["fingerprint"], devices=sorted(devices, key=lambda d: d["paired"]), tabs=SERVER["live"]["local"], now=now) if local else {})
+    return dict(lan=on, ip=ip, port=port, client="local" if local else "lan", host=SERVER["host"], error=SERVER["lan_error"], secure=True, ca=SERVER.get("ca_fingerprint")) | ({"device": {k: SERVER["devices"][device][k] for k in ("name", "paired")}} if device in SERVER["devices"] else {}) | (dict(url=ip and f"https://{ip}:{port}/?t={SERVER['lan_token']}", fingerprint=ip and SERVER["fingerprint"], devices=sorted(devices, key=lambda d: d["paired"]), tabs=SERVER["live"]["local"], now=now) if local else {})
 
 def set_network(body):
-    """Turn the LAN on or off, make a new pairing link, or disconnect one device or all (which also makes a new link)."""
-    s, off = net_settings(), body.get("disconnect")
-    devices = {} if off == "all" else {k: v for k, v in s["devices"].items() if k != off}
-    net_save(dict(lan=bool(body.get("lan", s["lan"])), token=secrets.token_urlsafe(24) if body.get("rotate") or off == "all" or not s["token"] else s["token"], devices=devices))
+    """Turn the LAN on or off, make a new pairing link, or disconnect one device or all (which also makes a new link, as turning it on does)."""
+    with NET_FILE:
+        s, off = net_settings(), body.get("disconnect")
+        new = {**s, "lan": bool(body.get("lan", s["lan"])), "devices": {} if off == "all" else {k: v for k, v in s["devices"].items() if k != off}}
+        net_save(fresh(new) if body.get("rotate") or off == "all" or not s["token"] or new["lan"] > s["lan"] else new)
     lan_listen()
+
+# credentials: a card's values go straight into this computer's login keychain, as the generic password a tool reads with
+# `security find-generic-password -a $USER -s NAME -w`. security takes the command on stdin, so a value is never on a command line,
+# and the item lets /usr/bin/security read it, so a tool on a headless Mac meets no dialog. Only names, who set them and when are kept
+# (credentials.json); no event, answer, log or archive row holds a value.
+def cred_path(): return store.root()/"credentials.json"
+def creds(): return json.loads(cred_path().read_text()) if cred_path().exists() else {}
+def in_keychain(name): return subprocess.run(["security", "find-generic-password", "-a", getpass.getuser(), "-s", name, *store.keychain()], capture_output=True).returncode == 0
+
+def set_credentials(values, by, sid=None, ask=None):
+    """Save credentials, from their card (sid, ask: the agent then hears only that they are set) or the Credentials page."""
+    if not values or not all(store.CRED_NAME.fullmatch(n) and v for n, v in values.items()): raise ValueError("Each credential needs a value and a name of letters, digits, . _ -")
+    if ask and ((a := store.load(sid)["asks"][ask])["kind"] != "secret" or a["answer"] or a["cancelled"] or set(values) != set(a["options"])): raise ValueError(f"{ask} is not an open request for exactly these credentials")
+    user, kc = getpass.getuser(), "".join(f" {k}" for k in store.keychain())
+    refused = [n for n, v in values.items() if subprocess.run(["security", "-i"], input=f"add-generic-password -U -a {user} -s {n} -T /usr/bin/security -X {v.encode().hex()}{kc}\n", capture_output=True, text=True, timeout=30).returncode or not in_keychain(n)]
+    if refused: raise ValueError(f"The keychain did not take {', '.join(refused)}; is it unlocked?")
+    store.core.atomic_json(cred_path(), {**creds(), **{n: dict(set=store.now(), by=by, session=sid, ask=ask) for n in values}})
+    if ask: (store.emit(sid, "answer", "user", f"Saved in this computer's login keychain (account {user}, service = each name). A tool reads one at the moment of use, or takes it in its environment: convos orchestrate secret-run --env VAR=NAME -- COMMAND. Never print or log a value.", ask=ask, choices=sorted(values)), background(runtime.deliver, sid))
+    return sorted(values)
+
+def forget_credential(name):
+    if name not in creds(): raise ValueError(f"{name} is not a credential orchestrate saved")
+    subprocess.run(["security", "delete-generic-password", "-a", getpass.getuser(), "-s", name, *store.keychain()], capture_output=True)
+    store.core.atomic_json(cred_path(), {k: v for k, v in creds().items() if k != name})
+    return True
+
+# logins that need a browser, finished from any device: the CLI runs here, with no browser to open, and the board relays its link and
+# code (and, for Claude, the code its page shows, back to the CLI). The token stays wherever that CLI keeps it on this computer.
+LOGIN = dict(claude=dict(name="Claude Code", start=["claude", "auth", "login"], status=["claude", "auth", "status", "--json"], paste=True),
+             codex=dict(name="Codex", start=["codex", "login", "--device-auth"], status=["codex", "login", "status"]),
+             github=dict(name="GitHub", start=["gh", "auth", "login", "--web", "--clipboard=false", "--hostname", "github.com", "--git-protocol", "https", "--skip-ssh-key"], status=["gh", "auth", "status", "--hostname", "github.com"]))
+FLOWS, ANSI = {}, re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]")  # escapes, and OSC 8 links (their text stays)
+
+def login_status(k):
+    try: r = subprocess.run(LOGIN[k]["status"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except OSError: return dict(ok=False, text=f"{LOGIN[k]['start'][0]} is not installed here")
+    if k == "claude": return dict(ok=(d := json.loads(r.stdout or "{}")).get("loggedIn", False), text=f"Logged in with {d['authMethod']}" if d.get("loggedIn") else "Not logged in")
+    line = next((l.strip(" \u2713-") for l in (r.stdout + r.stderr).splitlines() if "Logged in" in l), None)
+    return dict(ok=not r.returncode and bool(line), text=line if not r.returncode and line else "Not logged in")
+
+def logins(status):
+    """Each login with its live status (when asked: the CLIs take a second each, so in parallel) and the flow under way, if any."""
+    with concurrent.futures.ThreadPoolExecutor(3) as pool: st = dict(zip(LOGIN, pool.map(login_status, LOGIN))) if status else {}
+    return [dict(id=k, name=v["name"], status=st.get(k), flow=f and {x: f[x] for x in ("state", "url", "code", "paste", "started")} | dict(said=f["out"][-1:] if f["state"] == "failed" else [])) for k, v in LOGIN.items() for f in [FLOWS.get(k)]]
+
+def login(body):
+    """Start a login, pass it the code the user pasted, or cancel it. One flow per CLI; a new start replaces a finished one."""
+    k = body.get("start") or body.get("code") or body["cancel"]
+    if k not in LOGIN: raise ValueError(f"No login named {k}")
+    if (f := FLOWS.get(k)) and f["state"] == "waiting":
+        if "cancel" in body: (f.update(state="cancelled"), os.killpg(f["proc"].pid, signal.SIGTERM))
+        if "code" in body:
+            if not LOGIN[k].get("paste") or not 0 < len(v := body["value"].strip()) < 4096 or "\n" in v: raise ValueError("Paste the code the sign-in page shows")
+            (f["proc"].stdin.write(v + "\n"), f["proc"].stdin.flush())
+        return True
+    if "start" not in body: raise ValueError(f"No {LOGIN[k]['name']} login is waiting")
+    proc = subprocess.Popen(LOGIN[k]["start"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True, env={**os.environ, "BROWSER": "/usr/bin/true", "GH_BROWSER": "/usr/bin/true", "NO_COLOR": "1"})
+    f = FLOWS[k] = dict(proc=proc, state="waiting", url=None, code=None, paste=LOGIN[k].get("paste", False), started=store.now(), out=[])
+    def follow():
+        for line in map(lambda l: ANSI.sub("", l).strip(), proc.stdout):
+            f["out"] = [*f["out"][-20:], line.rpartition("> ")[2]]  # a prompt without a newline ("Paste code here if prompted > ") leads the next line
+            f["url"] = f["url"] or ((m := re.search(r"https://\S+", line)) and m[0])
+            f["code"] = f["code"] or ((m := re.search(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b", line)) and m[0])
+        f["state"] = "done" if proc.wait() == 0 else "failed" if f["state"] == "waiting" else f["state"]
+    threading.Thread(target=follow, daemon=True).start()
+    (t := threading.Timer(900, lambda: f["state"] == "waiting" and (f.update(state="expired"), os.killpg(proc.pid, signal.SIGTERM)))).daemon = True  # codes last 15 minutes
+    t.start()
+    if k == "github": (proc.stdin.write("\n"), proc.stdin.flush())  # gh waits for Enter before it polls
+    return True
 
 # phone notifications: Web Push (RFC 8030) signed with this server's VAPID key (RFC 8292). A push carries only the word "needs",
 # encrypted for the subscribing browser (RFC 8291): Firefox for Android drops a push without a body, and the push service (FCM for
@@ -199,7 +301,7 @@ def version():
 
 def summary(s):
     meta, eff = s["session"], store.effective(s)
-    return dict(id=meta["id"], title=meta["title"], provider=meta["provider"], provider_session=meta.get("provider_session"), model=meta.get("model"), effort=meta.get("effort"), permission=meta.get("permission"), switching=runtime.switching(meta["id"], meta), agent=runtime.agent(meta["id"], meta), cwd=meta["cwd"], origin=meta["origin"], moved=meta.get("moved"), parent=meta.get("parent"), skills=meta.get("skills", []),
+    return dict(id=meta["id"], title=meta["title"], named=meta.get("named"), provider=meta["provider"], provider_session=meta.get("provider_session"), model=meta.get("model"), effort=meta.get("effort"), permission=meta.get("permission"), switching=runtime.switching(meta["id"], meta), agent=runtime.agent(meta["id"], meta), cwd=meta["cwd"], origin=meta["origin"], moved=meta.get("moved"), parent=meta.get("parent"), skills=meta.get("skills", []),
                 status=store.status(s), counts=dict(collections.Counter(eff.values())), items=len(s["items"]), asks=len(store.open_asks(s)), pending=len(store.pending(s)),
                 activity=s["activity"], runtime=s["runtime"], live=runtime.alive(meta["id"]) or channels.reachable(s), busy=runtime.busy(meta["id"]), closed=s["closed"], created=meta["created"], updated=s["updated"], seq=s["seq"], limit=transcripts.limit(meta), context=transcripts.context(meta), heard=len(transcripts.arrived(meta) or ()), unheard=runtime.unheard(meta["id"]), wake=channels.waking(meta),
                 why=next((x["why"] for x in sorted(s["items"].values(), key=lambda x: x["updated"], reverse=True) if x["status"] == "blocked" and x.get("why") and not x.get("archived")), None))
@@ -266,7 +368,11 @@ def act(body):
         if body.get("target"): store.mark_seen(sid, [body["target"]])
         background(runtime.deliver, sid)
         return dict(comment=e["comment"])
+    if kind == "rename":
+        if not 0 < len(title := " ".join(body["title"].split())) <= 200: raise ValueError("A session's name takes 1 to 200 characters")
+        return (store.emit(sid, "meta", "user", changes=dict(title=title, named=store.now())), dict(ok=True, title=title))[1]
     if kind == "answer":
+        if store.load(sid)["asks"][body["ask"]]["kind"] == "secret": raise ValueError("Enter credentials in their card: the values go to the keychain, never to the agent")
         s, e = store.emit(sid, "answer", "user", body.get("text", "").strip(), ask=body["ask"], choices=body.get("choices", []))
         if t := s["asks"][body["ask"]]["target"]: store.mark_seen(sid, [t])
         if s["asks"][body["ask"]]["kind"] != "permission": background(runtime.deliver, sid)
@@ -286,12 +392,21 @@ def act(body):
         return dict(items=body["items"])
     if kind in ("close", "reopen"):
         if kind == "close" and runtime.alive(sid): runtime.stop(sid)
-        store.emit(sid, kind, "user")
+        was = store.load(sid)["closed"]
+        return dict(ok=True, **store.suspense(store.emit(sid, kind, "user")[0], was))
+    # the follow-ups a close suspended, one row's or every one still ahead
+    if kind == "restore":
+        s = store.load(sid)
+        for i in [body["item"]] if body.get("item") else [i for i, x in s["items"].items() if x.get("suspended")]: store.emit(sid, "update", "user", item=i, changes=dict(wake=store.restorable(s, i)), description=False)
         return dict(ok=True)
     if kind == "stop": return (runtime.stop(sid), dict(ok=True))[1]
     if kind == "compact": return (runtime.compact(sid), dict(ok=True))[1]
     if kind == "resume":
-        background(runtime.start, sid, "[orchestrate] The user resumed this session. Check your board (convos orchestrate show) and continue where you left off.")
+        # a stopped agent cut off mid-turn is told to go on; one that ended between turns comes back idle without words (after a
+        # reboot, say). A live agent (a lifted usage limit) and a Codex or Muse session, which runs only for words, always get them
+        s = store.load(sid)
+        rt, told = s["runtime"] or {}, "[orchestrate] The user resumed this session. Check your board (convos orchestrate show) and continue where you left off."
+        background(runtime.start, sid, told if runtime.alive(sid) or s["session"]["provider"] in runtime.TURNS or rt.get("mid") or rt.get("state") == "working" else None)
         return dict(ok=True)
     if kind == "deliver": return dict(channel=runtime.deliver(sid))
     if kind == "launch": return dict(ok=start_result(sid, store.load(sid)["attachments"][body["attachment"]]))
@@ -315,7 +430,7 @@ def carry_on(provider):
     with words held for the limit gets those instead, from the deliver loop."""
     for sid in store.session_ids():
         if (s := store.peek(sid)) and not s["closed"] and (m := s["session"])["origin"] == "gui" and m["provider"] == provider and (transcripts.limit(m) or {}).get("released") and not runtime.alive(sid) and not store.pending(s):
-            background(runtime.start, sid, "[orchestrate] The user used a usage-limit reset, so the limit that stopped your last turn is lifted. Continue where you left off.")
+            background(runtime.start, sid, "[orchestrate] The usage limit that stopped your last turn is lifted. Continue where you left off.")
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -370,9 +485,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         query = dict(urllib.parse.parse_qsl(url.query))
         if self.headers.get("Host") not in self.hosts(): return self.send(421, {"error": "wrong host"})
         if url.path == "/" and "t" in query:
-            if not self.token() or not hmac.compare_digest(query["t"], self.token()): return self.send(403, {"error": "bad token"})
-            # on the LAN the link pairs this device (one already paired keeps its key); on this computer it is the session token
-            value = (self.cookie() if self.device() else pair(self.headers.get("User-Agent", ""), self.client_address[0])) if self.lan else self.token()
+            # on the LAN a link pairs this device (one already paired keeps its key, whatever link it opens); here it is the session token
+            if not self.lan: value = self.token() if self.token() and hmac.compare_digest(query["t"], self.token()) else None
+            else: value = self.cookie() if self.device() else pair(query["t"], self.headers.get("User-Agent", ""), self.client_address[0])
+            if not value: return self.send(403, b"This pairing link was used already, or is older than 15 minutes. On the computer, open Phones and tablets and scan the code it shows now.\n", "text/plain; charset=utf-8") if self.lan else self.send(403, {"error": "bad token"})
             return self.send(303, b"", "text/plain", [("Location", "/"), ("Set-Cookie", f"orchestrate={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000{'; Secure' if self.lan else ''}")])
         if url.path in STATIC:
             path = WEB/STATIC[url.path]
@@ -401,7 +517,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 f.seek(start)
                 data = f.read(end-start+1)
             return self.send(206, data, ctype, [*headers, ("Content-Range", f"bytes {start}-{end}/{size}")])
-        if path == "/api/meta": return self.send(200, dict(providers=runtime.providers(), home=str(Path.home()), image_limit=store.core.ATTACHMENT_LIMIT, body_limit=BODY_LIMIT, recent=sorted({store.peek(i)["session"]["cwd"] for i in store.session_ids() if store.peek(i)})[:30]))
+        if path == "/api/meta": return self.send(200, dict(providers=runtime.providers(), home=str(Path.home()), image_limit=store.core.ATTACHMENT_LIMIT, body_limit=BODY_LIMIT, recent=sorted({store.peek(i)["session"]["cwd"] for i in store.session_ids() if store.peek(i)})[:30], order=order(), groups=groups(), settings=settings()))
         if path == "/api/skills": return self.send(200, skills(query.get("cwd"), query.get("provider") or "claude-code"))
         if path == "/api/dirs": return self.send(200, dirs(query.get("prefix", "")))
         if path == "/api/collab": return self.send(200, collab())
@@ -410,7 +526,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/network": return self.send(200, network(not self.lan, self.lan and self.device()))
         if path == "/api/push": return self.send(200, dict(key=push_state()[2]))
         if path == "/ca.crt": return self.send(200, SERVER["ca"], "application/x-x509-ca-cert", [("Content-Disposition", 'attachment; filename="orchestrate-ca.crt"')]) if SERVER.get("ca") else self.send(404, {"error": "Turn on LAN first"})
-        if path == "/api/usage": return self.send(200, transcripts.usage())
+        if path == "/api/logins": return self.send(200, dict(host=SERVER["host"], items=logins(query.get("status") == "1")))
+        if path == "/api/credentials": return self.send(200, dict(account=getpass.getuser(), items=[dict(name=n, present=in_keychain(n), **m) for n, m in sorted(creds().items())]))
+        if path == "/api/usage": return self.send(200, transcripts.usage(c["usage_share"]) if (c := settings())["usage"] else dict(limits=[], error=None))
         if path == "/api/stream": return self.stream(query.get("tab"))
         self.send(404, {"error": "not found"})
 
@@ -425,14 +543,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally: (SERVER["live"].subtract([who]), SERVER["shown"].discard((who, tab)))
 
     def events(self):
-        seen, metas, beat, current, tick, spend = {}, {}, time.monotonic(), None, 0, None
+        seen, metas, beat, current, tick, sorted_as, grouped, spend, chosen = {}, {}, time.monotonic(), None, 0, None, None, None, None
         while True:
             events = []
             # a device's stream ends once the user disconnects it or turns the LAN off
             if tick % 4 == 0 and self.lan and not self.trusted(): return setattr(self, "close_connection", True)
             if tick % 4 == 0 and (v := version()) != current: (events.append(("version", v)), current := v)
+            if (o := order()) != sorted_as: (events.append(("order", o)), sorted_as := o)
+            if (g := groups()) != grouped: (events.append(("groups", g)), grouped := g)
+            if tick % 4 == 0 and (c := settings()) != chosen: (events.append(("settings", c)), chosen := c)
             # the account's usage limits and each session's share of them, every 5s once they change (every second until they first arrive)
-            if tick % (20 if spend and spend["limits"] else 4) == 0 and (u := transcripts.usage()) != spend: (events.append(("usage", u)), spend := u)
+            if chosen["usage"] and tick % (20 if spend and spend["limits"] else 4) == 0 and (u := transcripts.usage(chosen["usage_share"])) != spend: (events.append(("usage", u)), spend := u)
             tick += 1
             for sid in store.session_ids():
                 try: mtime = (store.sdir(sid)/"view.json").stat().st_mtime_ns
@@ -458,9 +579,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n) or b"{}")
             path = urllib.parse.urlparse(self.path).path
             if path == "/api/act": return self.send(200, act(body))
+            if path == "/api/order":
+                store.core.atomic_json(order_path(), [i for i in body["order"] if re.fullmatch(r"o[0-9a-f]{11}", i)])
+                return self.send(200, dict(ok=True))
+            if path == "/api/settings": return self.send(200, set_settings(body))
+            if path == "/api/groups": return self.send(200, set_groups(body))
             if path == "/api/convos/sync": return self.send(200, overview.start_sync(bool(body.get("local_only"))))
             # who may reach this server is decided at the computer, never from the network it would open to
             if path == "/api/network": return self.send(403, {"error": "Change the network setting on the computer itself"}) if self.lan else (set_network(body), self.send(200, network(True)))[1]
+            if path == "/api/credentials":
+                by = SERVER["devices"].get(self.device(), {}).get("name", "a paired device") if self.lan else "this computer"
+                return self.send(200, dict(ok=forget_credential(body["delete"])) if "delete" in body else dict(set=set_credentials(body["set"], by, body.get("session"), body.get("ask"))))
+            if path == "/api/logins": return self.send(200, dict(ok=login(body)))
             # a test push to this device only, after a few seconds, so the user can leave the page before it arrives
             if path == "/api/push" and "report" in body: return (print(f"orchestrate: push on {SERVER['devices'].get(self.device(), {}).get('name', 'this computer')}: {str(body['report'])[:160]}", file=sys.stderr), self.send(200, dict(ok=True)))[1]
             # each tab says whether it is on screen, so a device looking at orchestrate is not woken by a push
@@ -535,6 +665,17 @@ def wake_items(sid, due):
     for i, w in due:
         store.emit(sid, "comment", "orchestrate", f"Scheduled follow-up for {i} ({w['at']}). Recheck what changed.", target=i, reply_to=None, wake=w, notice=f"wake:{i}:{w['at']}")
 
+# an owner action given --expires closes at that time if still open, in a closed session too, without a turn of its agent; the agent is
+# told with a notice on its row, and nothing brings the action back
+def expire(sid, asks):
+    for q in asks:
+        a = store.load(sid)["asks"][q]
+        store.emit(sid, "cancel", "orchestrate", ask=q, expired=True)
+        store.emit(sid, "comment", "orchestrate", f"{q} expired at {store.clock(a['expires'])} before the user marked it Done ({a['text']!r}). It is closed and cannot be done any more; ask again with a new deadline only if it still matters.", target=a["target"], reply_to=None, notice=f"expired:{q}")
+    if not store.load(sid)["closed"]: runtime.deliver(sid)
+
+def expiring(s): return [a["id"] for a in s["asks"].values() if a["answer"] is None and a["cancelled"] is None and a.get("expires") and a["expires"] <= store.now()]
+
 def due_wakes(s):
     return [(i, w) for i, x in s["items"].items() if (w := x.get("wake")) and "at" in w and w["at"] <= store.now()]
 
@@ -543,6 +684,8 @@ def retry_delivery(sid, s):
     if s["session"]["origin"] != "gui": return channels.reachable(s)
     # A local signal can arrive with the server down. Route it here, never from a producer process.
     follow = any((p.get("notice") or "").startswith(("signal:", "wake:")) for p in pending)
+    # an agent that could not start tries again once its tool and folder are there, and not before
+    if (s["runtime"] or {}).get("error") and not runtime.alive(sid): return runtime.startable(s["session"])
     return transcripts.limit(s["session"]) or (follow and not runtime.busy(sid))
 
 def pump():
@@ -578,9 +721,14 @@ def pump():
             if s and s["closed"] and runtime.alive(sid) and not runtime.busy(sid): runtime.once(f"stop {sid}", runtime.stop, sid)
             if s: runtime.listen(sid, s["session"])
             if s and not s["closed"] and (due := due_wakes(s)): runtime.once(f"wake {sid}", wake_items, sid, due)
+            if s and (gone := expiring(s)): runtime.once(f"expire {sid}", expire, sid, gone)
             if s and not s["closed"] and (late := [i for i in store.lapsed(s) if (sid, i, s["items"][i]["eta"]) not in NUDGED]):
                 NUDGED.update((sid, i, s["items"][i]["eta"]) for i in late)
                 background(nudge, sid, late)
+            # Anthropic reports a Claude limit lifted before its notice's time (asked only with Settings > Usage limits on): held words go out
+            if s and not s["closed"] and s["session"]["provider"] == "claude-code" and store.pending(s) and transcripts.holding(s["session"]) and settings()["usage"] and transcripts.lifted(s["session"]):
+                transcripts.release("claude-code")
+                print(f"orchestrate: Anthropic reports the Claude usage limit lifted; {sid}'s held words go out", file=sys.stderr)
             # words held for a usage limit go out once it resets; joined sessions get every word their channel can take
             if s and not s["closed"] and retry_delivery(sid, s):
                 runtime.once(f"deliver {sid}", runtime.deliver, sid)
@@ -601,6 +749,7 @@ def free_port(preferred, wait=6):
         time.sleep(0.25)
 
 def serve(port=7311, open_browser=True):
+    runtime.login_path()
     store.core.secure_dir(store.root())
     try: token = json.loads(info_path().read_text())["token"]
     except (OSError, ValueError, KeyError): token = secrets.token_urlsafe(24)
@@ -609,7 +758,7 @@ def serve(port=7311, open_browser=True):
     httpd.daemon_threads = True
     store.core.atomic_json(info_path(), dict(pid=os.getpid(), port=SERVER["port"], token=SERVER["token"]))
     os.chmod(info_path(), 0o600)
-    SERVER.update(lan_on=(net := net_settings())["lan"], lan_token=net["token"], devices=net["devices"])
+    SERVER.update(lan_on=(net := net_settings())["lan"], lan_token=net["token"], lan_token_at=net["token_at"], devices=net["devices"], host=subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True).stdout.strip() or socket.gethostname())
     lan_listen()
     if SERVER["lan_ip"]: print(f"Orchestrate also on the home network at https://{SERVER['lan_ip']}:{SERVER['port']}/ (pair a phone from the IDE)", flush=True)
     # `kill -USR1 PID` prints every thread's stack to the server log: what a stalled server waits on

@@ -72,7 +72,7 @@ def test_delivery_through_existing_channel(tmp_path, monkeypatch):
     monkeypatch.setattr(server.runtime, "busy", lambda _: False)
     assert server.retry_delivery(sid, state)
     messages = []
-    monkeypatch.setattr(server.runtime, "start", lambda sid, text: messages.append(text))
+    monkeypatch.setattr(server.runtime, "start", lambda sid, text, **_: messages.append(text))
     server.runtime.deliver(sid)
     server.runtime.deliver(sid)
     assert len(messages) == 1 and "orchestrate notice" in messages[0] and key not in messages[0]

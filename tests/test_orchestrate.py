@@ -251,8 +251,8 @@ def test_plan_move_keeps_auto_of_a_terminal_started_without_the_flag(tmp_path, m
 
 
 def test_lan_pairs_each_device_over_https_and_disconnects_it(monkeypatch):
-    """The home-network listener: off by default, HTTPS with this computer's own certificate, a link that pairs each device with a
-    key of its own, its own Host only, no network changes from it, devices disconnected one by one or all, gone when switched off."""
+    """The home-network listener: off by default, HTTPS with this computer's own certificate, a link that pairs one device with a
+    key of its own and then gives way to the next, its own Host only, no network changes from it, devices disconnected one by one or all, gone when switched off."""
     import hashlib, http.client, os, socket, ssl
     import pytest
     from ai_convos_orchestrate import server
@@ -285,7 +285,9 @@ def test_lan_pairs_each_device_over_https_and_disconnects_it(monkeypatch):
         with pytest.raises((http.client.HTTPException, ConnectionError, OSError)):  # plain HTTP gets no answer
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=5); c.request("GET", "/"); c.getresponse()
         assert get("/?t=main-token")[0] == 403
-        phone, tablet = pair(link), pair(link)
+        phone = pair(link)
+        assert get(f"/?t={link}")[0] == 403 and get(f"/?t={link}", phone)[0] == 303  # used up, but a paired device still gets in
+        tablet = pair(server.SERVER["lan_token"])
         assert len(server.SERVER["devices"]) == 2 and phone.split(".")[1] not in server.net_path().read_text()  # only hashes on disk
         assert get("/api/sessions", phone)[0] == 200 and get("/api/sessions", tablet)[0] == 200
         assert get("/api/sessions", link)[0] == 401 and get("/api/sessions", "main-token")[0] == 401 and get("/api/sessions")[0] == 401
@@ -317,6 +319,10 @@ def test_lan_address_is_private_or_none():
     ip = server.lan_address()
     assert ip is None or (ipaddress.ip_address(ip).is_private and not ipaddress.ip_address(ip).is_loopback)
 
+
+def test_svg_results_are_served_inline_for_img_tags():
+    from ai_convos_orchestrate import server
+    assert server.SAFE_INLINE.match("image/svg+xml") and not server.SAFE_INLINE.match("image/svg") and not server.SAFE_INLINE.match("application/xml")
 
 def test_context_fill_and_auto_compact_point(tmp_path, monkeypatch):
     """The context bar: tokens after the last main-chain reply against the model's window, the tick where Claude Code

@@ -36,7 +36,9 @@ detected, pass `-s SESSION` on every later command. Then put your work on the bo
 | `attach --run "COMMAND" --on ITEM [--caption C]` | A result the user starts with one click: the command runs in a new Terminal window, in your current folder. |
 | `say "TEXT" [--on ITEM] [--reply COMMENT]` | Write in the session chat, or in an item's thread. |
 | `ask "QUESTION" [-o A -o B] [--multi] [--on ITEM] [--detail MD] [--wait SEC]` | Ask the user. The item shows *needs you* until answered. |
-| `need "WHAT THE USER DOES" [--on ITEM] [--detail MD] [--wait SEC]` | Ask the user to do something only they can. The item shows *needs you* until they mark it Done or Can't. |
+| `need "WHAT THE USER DOES" [--on ITEM] [--detail MD] [--wait SEC] [--expires WHEN]` | Ask the user to do something only they can. The item shows *needs you* until they mark it Done or Can't; with `--expires` (a deadline) it closes by itself then, and you get a notice. |
+| `need-secret NAME... [--why WHAT_FOR] [--on ITEM] [--wait SEC]` | Ask the user for credentials (API keys, passwords). Their card saves each value in this computer's keychain; you hear only that they are set. |
+| `secret-run --env VAR=NAME... -- COMMAND` | Run a command with credentials in its environment; their values in its output read `[secret NAME]`. |
 | `withdraw QUESTION...` | Take back open questions or needs that no longer apply. |
 | `inbox [--wait SEC]` | Receive user comments and answers not yet delivered to you. |
 | `show` | Your board as the user sees it. Rows are marked `· unseen by the user`, `· archivable`, or `(archived)`. |
@@ -55,12 +57,28 @@ question (`ask`). Blocked is for blockers outside the user's hands, and a blocke
 one line the user reads on the row itself: `set i4 --status blocked --why "Waits for the CI runner"`.
 Failed and skipped rows take a `--why` too. A new status drops the old reason.
 
+Never ask for a password, API key, or token with `ask` or in chat, and never print, log, attach, or
+commit one: whatever enters your history stays there. Ask for it by name instead:
+`need-secret letterxpress-api-username letterxpress-api-key --why "Send letters through LetterXpress" --on i4`.
+The user's card writes the values into the login keychain (account `$USER`, service = each name).
+Read one at the moment of use, inside the command or script that needs it, so its output never shows
+it: `security find-generic-password -a "$USER" -s NAME -w`. A tool that wants an environment variable
+runs under `secret-run --env STRIPE_KEY=stripe-test-key -- ./deploy.sh`, which also turns each value in
+its output into `[secret NAME]`. `find-generic-password` without `-w` only checks that one is set; ask
+for the missing ones only.
+
+When a CLI says it is not logged in on this computer (`gh`, `codex`, `claude`), never start its login
+yourself; ask: `need "Log in to GitHub on this computer: Credentials and logins" --on i4`. The user
+finishes it from any device there, and the token stays where that CLI keeps it.
+
 When an authorized follow-up needs a new turn, use an open row with a clear title.
 `convos orchestrate set i3 --wake 45m` requests one notice. An ISO timestamp needs an
 offset. For a trusted local producer use `set i3 --wake event --json` and give that
 producer `convos orchestrate -s SESSION signal i3 KEY` with changes.wake.key.
 Each event arm creates a fresh key. Check the original source after notice.
-Clear with `set i3 --wake none`. Closing the session cancels outstanding watches.
+Clear with `set i3 --wake none`. Closing the session suspends them; after a reopen, one whose
+time passed is reported missed (recheck, then set a new one or `--wake none`), and the rest run
+only once restored: `set i3 --wake restore`.
 The IDE server must run to dispatch. Delivery can be late or inbox-only. Avoid
 automatic rearming loops and never treat a follow-up as user approval.
 
@@ -109,7 +127,10 @@ their comment once it is in your context, so there's no need to acknowledge it.
 
 Questions are decisions, so put what they rest on in front of the user: attach the evidence
 (screenshots, comparison sheets, notes) before you ask. The question card shows the results
-on its item and every result the question names by id, so name the ones that decide it.
+on its item and every result the question names by id, so name the ones that decide it. It also
+shows your last three messages in that item's thread (or the session's) since the user last wrote
+there, and your `--detail`; the card is all the user reads, so never point elsewhere ("see the thread")
+for what it does not show.
 When a comment settles an open question, or a newer question replaces one, withdraw it
 (`withdraw q3`): a comment arrives with the questions still open on its row. The user can
 also dismiss a question; you then receive `q3 dismissed` and should not wait for it.
@@ -135,6 +156,12 @@ is invisible to the user unless it joins. Put this in its brief, with the orches
 `convos orchestrate join --title "ITS GOAL" --parent SESSION:ITEM`. It then shows as a child
 session under that row, with its own board.
 
+`convos orchestrate spawn PROMPT --on ITEM [--model M]` starts such a child for you, headless. To talk to
+a child, write into its session: `convos orchestrate -s CHILD say "TEXT"`. Its agent gets your words the way
+it gets the user's, and its answers land in your inbox. To switch a child's model or effort, use
+`convos orchestrate -s CHILD tune --model M [--effort E]` rather than replacing the child. A Claude Code child
+restarts on its own conversation and keeps its context: right away when idle, otherwise after its current turn.
+
 ## Worktrees
 
 Every project keeps its git worktrees in one place: `.claude/worktrees/NAME` in the repo's main checkout (the
@@ -152,6 +179,18 @@ When the user should try something themselves (a build to play-test, a tool to r
 with one click instead of a path they copy into a terminal: `attach --open build/Game.app --on i4 --caption "Play build 9"`
 for an app, or `attach --run "make demo" --on i4` for a command. Then name the result in your `need`
 (`need "Play-test build 9 (a12)" --on i4`), so its button sits on the request.
+
+Numbers that change over a run (loss, accuracy, latency per build) read better as a chart than a table.
+Any markdown (a row's description, a markdown result) can carry a `chart` fence: CSV with the x
+column first and up to 8 numeric series. Add `log` after `chart` for a log y-axis. Empty cells are gaps.
+The IDE draws a line chart with a legend, a hover readout, and the table one click away.
+
+```chart log
+step,train_loss,val_loss
+0,2.31,2.40
+500,1.12,1.25
+1000,0.84,0.97
+```
 
 A row shows its results on one line, newest first, so keep each row to a handful. A newer version of a
 result (a revised design, a re-run measurement) replaces the old one: `attach design-v2.md --on i4 --replaces a7`.

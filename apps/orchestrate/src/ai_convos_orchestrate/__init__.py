@@ -3,7 +3,7 @@
 Core owns history. This product owns the agent tools (this CLI), delivery hooks, the headless
 runtime, and the local web IDE.
 """
-import functools, inspect, json, mimetypes, os, re, sys
+import functools, getpass, inspect, json, mimetypes, os, re, subprocess, sys, threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import typer
@@ -75,6 +75,10 @@ def ident(ctx):
     sid = store.resolve(ctx.obj["session"])
     channels.record(sid)
     return sid
+def caller():
+    """The session whose agent runs this command; None from a shell outside any (the user's terminal)."""
+    try: return store.resolve()
+    except ValueError: return None
 def emit(ctx, kind, body="", **fields): return store.emit(ident(ctx), kind, ctx.obj["actor"], body, scope=ctx.obj["scope"], **fields)
 def text_arg(value): return sys.stdin.read() if value == "-" else value
 
@@ -89,7 +93,8 @@ def join(ctx: typer.Context, title: str = typer.Option(..., "--title", "-t", hel
     if provider_session and (sid := store.bindings().get(f"{provider}:{provider_session}")):
         s = store.load(sid)
         if s["closed"]: s = store.emit(sid, "reopen", ctx.obj["actor"])[0]
-        if s["session"]["title"] != title: s = store.emit(sid, "meta", ctx.obj["actor"], changes=dict(title=title))[0]
+        # a name the user gave the session in the IDE stays; the agent's title only follows while the user has given none
+        if s["session"]["title"] != title and not s["session"].get("named"): s = store.emit(sid, "meta", ctx.obj["actor"], changes=dict(title=title))[0]
         return out(ctx, dict(session=sid, joined=False), f"Already joined as {sid}.\n{board(s)}")
     inferred = transcripts.latest_model(dict(provider=provider, provider_session=provider_session)) if not model and provider == "antigravity" and provider_session else None
     meta = dict(id=(sid := store.new_id()), title=title, provider=provider, provider_session=provider_session, model=model or inferred or os.environ.get("ANTHROPIC_MODEL"), effort=os.environ.get("CLAUDE_EFFORT"), cwd=str(Path(cwd).resolve()), origin="joined", parent=parent, skills=[])
@@ -120,13 +125,14 @@ def add(ctx: typer.Context, title: str, description: str = typer.Option("", "--d
 @cmd(name="set")
 def set_(ctx: typer.Context, item: str, status: str = typer.Option(None, "--status"), title: str = typer.Option(None, "--title"),
         description: str = typer.Option(None, "--description", "-d", help="Markdown; '-' reads stdin"),
-        wake: str = typer.Option(None, "--wake", help="One follow-up on an open row: 45m, 2h, ISO time with offset, event, or none"),
+        wake: str = typer.Option(None, "--wake", help="One follow-up on an open row: 45m, 2h, ISO time with offset, event, none, or restore (the one a close suspended)"),
         eta: str = typer.Option(None, "--eta", help="When you expect it done: 45m, 2h, 18:30, an ISO time; 'none' clears"),
         why: str = typer.Option(None, "--why", help="Why it is blocked, failed, or skipped: what it waits for, and on whom")):
     """Change an item's status, title, ETA, reason, or description."""
     changes = {k: v for k, v in dict(status=status, title=title, why=why and why.strip()).items() if v} | ({"eta": eta_at(eta)} if eta is not None else {})
     if wake is not None:
         if wake == "event": changes["wake"] = {"key": store.new_id()}
+        elif wake == "restore": changes["wake"] = store.restorable(store.load(ident(ctx)), item)
         elif wake == "none": changes["wake"] = None
         else:
             if not re.fullmatch(r"(?:[0-9]{1,4}h)?(?:[0-9]{1,4}m)?", wake) and datetime.fromisoformat(wake).tzinfo is None: raise ValueError("Give an explicit time zone for --wake")
@@ -138,7 +144,8 @@ def set_(ctx: typer.Context, item: str, status: str = typer.Option(None, "--stat
     if now:
         # a new status drops the old reason, so a reason given with it stays even when it repeats the old one
         moved = changes.get("status", now["status"]) != now["status"]
-        changes, description = {k: v for k, v in changes.items() if now.get(k) != v or k == "why" and moved}, None if description is None or now["description"] == body else description
+        # --wake none also settles a follow-up the close suspended or the reopen found missed, though no wake is set
+        changes, description = {k: v for k, v in changes.items() if now.get(k) != v or k == "why" and moved or k == "wake" and (now.get("suspended") or now.get("missed"))}, None if description is None or now["description"] == body else description
     if now and not changes and description is None: return report(ctx, dict(item=item, changes={}), f"{item} [{now['status']}] {now['title']} (unchanged)")
     s, e = emit(ctx, "update", body, item=item, changes=changes, description=description is not None)
     x = s["items"][item]
@@ -168,10 +175,17 @@ def now(ctx: typer.Context, text: str = typer.Argument("", help="What you are do
 @cmd
 def say(ctx: typer.Context, text: str, on: str = typer.Option(None, "--on", help="Item thread; omit for the session chat"),
         reply: str = typer.Option(None, "--reply", help="Comment id you are answering")):
-    """Write in a chat thread: the session's top-level chat, or an item's thread."""
-    sid = ident(ctx)
+    """Write in a chat thread: the session's top-level chat, or an item's thread. With -s another session (your child, or your
+    parent), its agent receives the words like the user's, and answers in yours."""
+    sid, me = ident(ctx), caller()
+    by = me if me and me != sid else None
     target = on if on or not reply else store.load(sid)["comments"].get(reply, {}).get("target")
-    s, e = store.emit(sid, "comment", ctx.obj["actor"], text_arg(text), scope=ctx.obj["scope"], target=target or (ctx.obj["scope"] if not on and not reply else None), reply_to=reply)
+    s, e = store.emit(sid, "comment", ctx.obj["actor"], text_arg(text), scope=ctx.obj["scope"], target=target or (ctx.obj["scope"] if not on and not reply else None), reply_to=reply, **(dict(by=by) if by else {}))
+    if by:
+        from .server import request
+        try: how = f"; its agent gets it via {request('/api/act', dict(kind='deliver', session=sid))['channel'] or 'its next turn'}"
+        except (ValueError, OSError) as error: how = f"; it waits for its agent ({error})"
+        return out(ctx, dict(comment=e["comment"]), f"{e['comment']} posted on {sid} {e['target'] or 'session'}{how}")
     # agents recap their row updates in chat out of terminal habit; the board already flags each changed row unread
     note = "" if reply else "\nNot a reply: the user already sees every changed row as unread, so never recap row updates in chat. Use say to answer the user (--reply) or for what no row can hold."
     report(ctx, dict(comment=e["comment"]), f"{e['comment']} posted on {e['target'] or 'session'}{note}")
@@ -226,14 +240,71 @@ def ask(ctx: typer.Context, question: str, option: list[str] = typer.Option([], 
 
 @cmd
 def need(ctx: typer.Context, action: str = typer.Argument(..., help="What the user has to do, as an instruction to them"), on: str = typer.Option(None, "--on"),
-         detail: str = typer.Option("", "--detail", help="Markdown: how to do it, where things are"), wait: float = typer.Option(0, "--wait", help="Block up to SECONDS for the user")):
-    """Ask the user to do something only they can (run a test on their machines, sign in, approve). The item shows 'needs you' until they mark it Done or Can't."""
-    pose(ctx, "action", action, store.NEEDED, False, on, detail, wait)
+         detail: str = typer.Option("", "--detail", help="Markdown: how to do it, where things are"), wait: float = typer.Option(0, "--wait", help="Block up to SECONDS for the user"),
+         expires: str = typer.Option(None, "--expires", help="When it stops mattering (a deadline): 45m, 2h, 18:30, or an ISO time with offset")):
+    """Ask the user to do something only they can (run a test on their machines, sign in, approve). The item shows 'needs you' until they
+    mark it Done or Can't. With --expires, orchestrate closes it at that time if it is still open (no turn of yours needed; a closed session
+    too) and tells you; it never comes back."""
+    if expires and (not (at := eta_at(expires)) or at <= store.now()): raise ValueError("Choose a future time for --expires")
+    pose(ctx, "action", action, store.NEEDED, False, on, detail, wait, expires=expires and at)
 
-def pose(ctx, kind, text, options, multi, on, detail, wait):
+@cmd(name="need-secret")
+def need_secret(ctx: typer.Context, names: list[str] = typer.Argument(..., help="Keychain service names, e.g. letterxpress-api-username letterxpress-api-key"),
+                why: str = typer.Option("", "--why", help="What they are for"), on: str = typer.Option(None, "--on"), wait: float = typer.Option(0, "--wait", help="Block up to SECONDS for the user")):
+    """Ask the user for credentials (API keys, passwords) instead of having them pasted into a chat. Their card writes the values straight
+    into the login keychain of the computer orchestrate runs on (account $USER, service NAME), where tools read them at the moment of use:
+    security find-generic-password -a "$USER" -s NAME -w. You learn only that they are set; never print or log a value."""
+    if bad := [n for n in names if not store.CRED_NAME.fullmatch(n)]: raise ValueError(f"Credential names take letters, digits, . _ - (not: {', '.join(bad)})")
+    pose(ctx, "secret", f"Enter {', '.join(names)}", names, True, on, why, wait)
+
+@cmd(name="secret-run")
+def secret_run(env: list[str] = typer.Option(..., "--env", help="VAR=NAME puts credential NAME in environment variable VAR; NAME alone uses NAME in capitals, with _ for - and ."),
+               command: list[str] = typer.Argument(..., help="The command, after --")):
+    """Run a command with credentials from the keychain in its environment: secret-run --env STRIPE_KEY=stripe-test-key -- ./deploy.sh.
+    Every exact occurrence of a value in its output becomes \\[secret NAME] before you read it, and your command line carries only names.
+    It guards against accidental leaks (curl -v, a debug print), not against code that transforms a value before printing it."""
+    pairs = [(v, n) if "=" in e else (re.sub(r"[-.]", "_", e).upper(), e) for e in env for v, _, n in [e.partition("=")]]
+    if bad := [e for e, (v, n) in zip(env, pairs) if not (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", v) and store.CRED_NAME.fullmatch(n))]: raise ValueError(f"--env takes VAR=NAME or NAME (not: {', '.join(bad)})")
+    values = {n: keychain_value(n) for n in dict.fromkeys(n for _, n in pairs)}
+    if missing := [n for n, v in values.items() if v is None]: raise ValueError(f"Not in the keychain: {', '.join(missing)}. Ask the user for them with need-secret {' '.join(missing)}")
+    try: proc = subprocess.Popen(command, env={**os.environ, **{v: values[n] for v, n in pairs}}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError: raise ValueError(f"No such command: {command[0]}")
+    copies = [threading.Thread(target=redact, args=(src, dst, values)) for src, dst in [(proc.stdout, sys.stdout.buffer), (proc.stderr, sys.stderr.buffer)]]
+    for t in copies: t.start()
+    for t in copies: t.join()
+    raise typer.Exit(128 - rc if (rc := proc.wait()) < 0 else rc)
+
+def keychain_value(name):
+    """A credential's value, or None. -w prints a value with a newline or non-ASCII as bare hex, indistinguishable from a value that is
+    hex; -g marks it: password: "TEXT", or password: 0xHEX "ESCAPED"."""
+    r = subprocess.run(["security", "find-generic-password", "-a", getpass.getuser(), "-s", name, "-g", *store.keychain()], capture_output=True, text=True)
+    m = re.search(r'^password: (?:0x([0-9A-Fa-f]+) .*|"(.*)"|)$', r.stderr, re.M)
+    return None if r.returncode or not m else bytes.fromhex(m[1]).decode() if m[1] else m[2] or ""
+
+def redact(src, dst, values):
+    """Copy src to dst with each value replaced by [secret NAME]. A read can end inside a value, so the last len(value) - 1 bytes wait
+    for the next one; a match that crosses that edge is complete and goes out replaced."""
+    names = {v.encode(): f"[secret {n}]".encode() for n, v in values.items() if v}
+    pat, keep, raw = re.compile(b"|".join(map(re.escape, sorted(names, key=len, reverse=True))) or b"(?!)"), max(map(len, names), default=1) - 1, b""
+    swap = lambda b: pat.sub(lambda m: names[m.group()], b)
+    try:
+        while chunk := src.read1(65536):
+            raw += chunk
+            edge = max(len(raw) - keep, 0)
+            cut = next((m.end() for m in pat.finditer(raw) if m.start() < edge < m.end()), edge)
+            dst.write(swap(raw[:cut]))
+            dst.flush()
+            raw = raw[cut:]
+        dst.write(swap(raw))
+        dst.flush()
+    except BrokenPipeError:  # the reader left (| head): the command gets SIGPIPE on its next write, as in a plain pipeline, and what
+        src.close()  # is still buffered for dst goes to /dev/null instead of a second error at exit
+        os.dup2(os.open(os.devnull, os.O_WRONLY), dst.fileno())
+
+def pose(ctx, kind, text, options, multi, on, detail, wait, expires=None):
     sid = ident(ctx)
-    s, e = store.emit(sid, "ask", ctx.obj["actor"], text, scope=ctx.obj["scope"], target=on or ctx.obj["scope"], options=options, multi=multi, ask_kind=kind, detail=text_arg(detail))
-    verb, reply = ("asked", "the answer") if kind == "question" else ("put to the user", "their Done or Can't")
+    s, e = store.emit(sid, "ask", ctx.obj["actor"], text, scope=ctx.obj["scope"], target=on or ctx.obj["scope"], options=options, multi=multi, ask_kind=kind, detail=text_arg(detail), **({"expires": expires} if expires else {}))
+    verb, reply = {"question": ("asked", "the answer"), "secret": ("put to the user", "word that they are set")}.get(kind, ("put to the user", "their Done or Can't"))
     if wait <= 0: return report(ctx, dict(ask=e["ask"]), f"{e['ask']} {verb} on {e['target'] or 'session'}; {reply} arrives via inbox (or pass --wait)")
     s, done = store.wait_for(sid, lambda s: s["asks"][e["ask"]]["answer"] or s["asks"][e["ask"]]["cancelled"], wait)
     if done is None: return report(ctx, dict(ask=e["ask"], answer=None), f"{e['ask']}: no answer yet; it will arrive via inbox")
@@ -258,15 +329,17 @@ def inbox(ctx: typer.Context, wait: float = typer.Option(0, "--wait", help="Bloc
 
 @cmd
 def close(ctx: typer.Context):
-    """Close the session. Its board stays available in orchestrate."""
-    emit(ctx, "close")
-    out(ctx, dict(closed=True), "Session closed; its board remains in orchestrate.")
+    """Close the session. Its board stays available in orchestrate. Planned follow-ups are suspended, and the output names them."""
+    s, _ = emit(ctx, "close")
+    out(ctx, dict(closed=True, **(x := store.suspense(s))), " ".join(["Session closed; its board remains in orchestrate.", store.suspense_text(x)]).strip())
 
 @cmd
 def reopen(ctx: typer.Context):
-    """Reopen a closed session."""
-    emit(ctx, "reopen")
-    out(ctx, dict(closed=False), "Session reopened.")
+    """Reopen a closed session. Follow-ups that fell due while it was closed are reported missed; later ones stay suspended until
+    restored (set ITEM --wake restore)."""
+    was = store.load(ident(ctx))["closed"]
+    s, _ = emit(ctx, "reopen")
+    out(ctx, dict(closed=False, **(x := store.suspense(s, was))), " ".join(["Session reopened.", store.suspense_text(x, True)]).strip())
 
 @cmd
 def ls(ctx: typer.Context, all_: bool = typer.Option(False, "--all", "-a", help="Include closed sessions")):
@@ -287,6 +360,20 @@ def spawn(ctx: typer.Context, prompt: str = typer.Argument(..., help="Starting p
     if on: store.load(sid)["items"][on]
     child = request("/api/spawn", dict(title=title, cwd=str(Path(cwd).resolve()), prompt=text_arg(prompt), provider=provider, model=model, effort=effort, skills=skill, permission=permission, parent=f"{sid}:{on}" if on else sid))["session"]
     out(ctx, dict(session=child), f"Started child session {child}. Watch it with: convos orchestrate -s {child} show")
+
+@cmd
+def tune(ctx: typer.Context, model: str = typer.Option(None, "--model", help="Default: the one it runs"), effort: str = typer.Option(None, "--effort", help="Default: the one it runs")):
+    """Switch a session's model or effort: -s your child session (or any below it), or your own. A Claude Code agent restarts on its
+    conversation for it (at once when idle, otherwise once its current turn ends), so it keeps its context; Codex and Muse take it
+    with their next turn. Needs the IDE server running."""
+    from .server import request
+    sid, me = ident(ctx), caller()
+    meta, up, chain = store.load(sid)["session"], sid, []
+    while up and up not in chain: (chain.append(up), up := (((store.peek(up) or store.empty())["session"] or {}).get("parent") or "").split(":")[0])
+    if me and me not in chain: raise ValueError(f"{sid} is not your session or one below it; tune only your own child sessions")
+    picked, level = model or meta["model"], effort or meta.get("effort")
+    r = request("/api/act", dict(kind="tune", session=sid, model=picked, effort=level))
+    out(ctx, r, f"{sid} unchanged" if r["applies"] == "unchanged" else f"{sid} switches to {picked}{f' ({level})' if level else ''}: {r['applies']}")
 
 @cmd(name="open")
 def open_(ctx: typer.Context, port: int = typer.Option(7311, "--port")):

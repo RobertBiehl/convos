@@ -91,9 +91,12 @@ install`) documents the tools; how an agent uses them is left to the agent.
 | `now TEXT` | Live activity line. |
 | `attach FILE_OR_URL --on ITEM`, `attach --text MD --on ITEM` | Append a result. `--replaces aN` puts a newer version in place of a result on the same row; the old id then leads to the new one. Past 8 results on a row, `attach` suggests child rows. |
 | `attach --open PATH --on ITEM`, `attach --run "COMMAND" --on ITEM` | A result the user starts with one click: an app (or any file or folder) opens with macOS `open`; a command runs in a new Terminal window, in the folder it was attached from, under the user's login shell (a `.command` file, so orchestrate needs no permission to control Terminal). Nothing is copied, and the board starts only results recorded on the session. Named in a `need`, its button sits on the request. |
-| `say TEXT [--on ITEM] [--reply C]` | Write in a thread: answers to the user, not status recaps (changed rows already show as unread). A `say` that is not a reply ends with that reminder. |
-| `ask Q [-o A -o B] [--multi] [--on ITEM] [--detail MD] [--wait S]` | Ask the user. The card shows the results the question names and the results on its item. |
+| `say TEXT [--on ITEM] [--reply C]` | Write in a thread: answers to the user, not status recaps (changed rows already show as unread). A `say` that is not a reply ends with that reminder. With `-s` another session (a child, or the parent), its agent receives the words like the user's, marked with who wrote them and how to answer in the writer's session; the board shows them "from" that session. |
+| `-s CHILD tune --model M [--effort E]` | Switch a child session's (or a deeper one's, or your own) model or effort, as the session panel does: a Claude Code child restarts on its own conversation, keeping its context, right away when idle or once its turn ends; Codex and Muse take it with their next turn. Other sessions' children are refused. |
+| `ask Q [-o A -o B] [--multi] [--on ITEM] [--detail MD] [--wait S]` | Ask the user. The card shows the results the question names, the results on its item, and the agent's messages in its thread since the user last wrote there. |
 | `need ACTION [--on ITEM] [--detail MD] [--wait S]` | Ask the user to do something only they can (run a test on their hardware, sign in). The card reads **Your action** and offers Done and Can't with an optional note; the reply reaches the agent like an answer (`Action: ... -> Done`). |
+| `need-secret NAME... [--why W] [--on ITEM] [--wait S]` | Ask the user for credentials. The card reads **Credentials** and has one field per name; its values go to the keychain (see *Credentials*), and the agent hears only `Credentials: ... -> NAMES` with where tools read them. |
+| `secret-run --env VAR=NAME... -- COMMAND` | Run a command with credentials from the keychain in its environment (`--env NAME` alone names the variable `NAME` in capitals, `_` for `-` and `.`). Each exact occurrence of a value in its stdout or stderr reads `[secret NAME]`; stdin, the exit status, and a closed reader (`\| head`) behave as without it. A missing credential is refused with the `need-secret` that asks for it. |
 | `withdraw Q...` | Take back open questions or needs that no longer apply. |
 | `inbox [--wait S]` | Pull undelivered comments, answers, and notices. |
 | `spawn PROMPT --on ITEM [--provider claude-code\|codex\|muse\|antigravity] [--model M] [--permission P]` | Start a child session working for this item. On the same agent, it runs with this session's permission unless `--permission` says otherwise. |
@@ -155,11 +158,22 @@ The key identifies this arm only. It confers no additional permissions.
 A repeated or superseded signal reports queued=false. No payload, network
 listener, polling command or executable is stored. The producer owns detection.
 
-Finishing the row, archiving its tree or closing the session cancels untriggered
-requests. Stopping a process alone leaves its board open. Once triggered, a
+Finishing the row or archiving its tree cancels untriggered requests. Closing the
+session suspends them, and its output (a toast on the board) names them, with the owner
+actions it leaves open. Reopening never fires one late: a follow-up whose time passed
+while the session was closed is reported *missed*, on its row and in the agent's board
+check, until the agent sets a new one or clears it (`--wake none`). Those still ahead
+stay suspended until restored: **Restore** on the row, or `set i3 --wake restore`.
+Stopping a process alone leaves its board open. Once triggered, a
 regular Orchestrate notice is in the archive and follows existing delivery rules.
 The IDE must be running to push it. Unreachable sessions can read their inbox.
 A notice is a reason to check again and carries no user authorization.
+
+An owner action can carry a deadline: `need "Cancel the trial" --on i3 --expires 18:00`
+(45m, 2h, a clock time, or an ISO time with offset). If it is still open then, the IDE
+server closes it as *expired*, in a closed session too and without a turn of the agent,
+and leaves the agent a notice on the row. An expired action cannot be marked Done, and
+neither closing nor reopening brings it back; its card shows the deadline until then.
 
 ## Delivery to sessions
 
@@ -173,6 +187,23 @@ available channel. Whatever cannot be pushed stays pending for `inbox`.
 | Started in the IDE, Codex or Muse | one process per turn (`codex exec`, then `codex exec resume THREAD`; `muse exec --session-id`), the prompt from a file. Words that arrive during a turn wait and start the next one, so the session shows *ready* between turns. A Codex agent's sandbox may write to the Convos root, where its board lives |
 | Joined Claude Code | the session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), recorded by the agent's own CLI calls |
 | Joined Codex | `codex queue --thread ID --message TEXT`; the thread takes it at its next turn, and the comment shows *queued in Codex* until then. Orchestrate also gets the thread that turn: a thread collab runs as a managed worker gets a collab wake (one turn with collab's own model and sandbox), and an interactive thread (started by the Codex TUI) is resumed by Codex's local daemon (`codex queue --resume`, after `codex app-server daemon start`). A thread another program drives with `codex exec` is not resumed, because the daemon keeps a resumed thread's write lock and would lock that program out; its messages wait for its next turn |
+
+**Starting agents.** The IDE server starts agents with the tools your shell finds. A server that
+launchd or a bare environment started gets only `/usr/bin:/bin`, so at startup the server takes your
+interactive login shell's `PATH` (Homebrew, nvm, `~/.local/bin`), then its own, then `/opt/homebrew/bin`,
+`/usr/local/bin` and `~/.local/bin`. An agent that still cannot start (its CLI not found, its folder
+gone) shows the reason on its session, in the list and the session panel (`cannot start: No such file or
+directory: agy`). Your words stay queued, and orchestrate starts the agent again once the tool and the
+folder are there.
+
+**Antigravity mid-turn.** Antigravity reads its stdin only between turns, even with `queuedMessages`
+set to `send-immediately`, and one turn can chain `schedule` waits for hours. So orchestrate holds your
+words for a busy Antigravity agent and cuts its turn short instead: at once while it waits in `schedule`,
+otherwise as soon as the tool call it runs ends. It interrupts the agent (`SIGINT`: Antigravity saves the
+turn as interrupted and exits), starts it again on its conversation, and gives it your words. Words that
+were waiting in the old agent's queue are given again, and the agent is told what was cut: a cut `schedule`
+wait (its length, its prompt, how long it had run) does not fire again, so the agent schedules the rest
+itself. Orchestrate's own notices do not cut a turn; they go out when it ends.
 
 **Received.** Your comment shows *✓ sent* once its channel has it, and *✓✓ received* once the agent
 has it in its context: the session's own provider transcript shows it (a message Claude Code queues
@@ -199,16 +230,19 @@ folder, which the agent itself also holds open, and its output goes to a file th
 server picks it up again, in or between turns; a Codex or Muse turn is followed to its end the same way. A session never runs two agents: while any agent
 of a session is alive (found by the session id in its command line), orchestrate starts no other,
 and words for an agent it cannot reach wait until that agent ends; `x` stops it.
+An agent that ends without a server (a reboot) shows as stopped. **Resume** (`r`) starts it again on its
+conversation: one that ended between turns comes back idle and gets no words, and one cut off in the middle
+of a turn is told to continue. A Codex or Muse session runs only for words, so resuming one always starts a turn.
 
 **Context window.** Each Claude Code or Codex session shows how full its context window is: a bar in
-the list and, with the numbers, in the session panel, filled to the tokens the agent's next request sends
+the session panel with the numbers (and, if you turn it on in Settings, under its name in the list), filled to the tokens the agent's next request sends
 (its last reply's input, cache and output) against the model's window. A tick marks where the agent
 auto-compacts, and the bar turns amber within 15% of it. Claude Code compacts 33k below its auto-compact
 window, which orchestrate reads the way Claude Code chooses it: `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then
 `modelSettings.MODEL.autoCompactWindow` and `autoCompactWindow` in the project's and your settings, then
 its per-model default; a window set with `/autocompact` inside a running session is not visible from
 outside it. Codex compacts at `model_auto_compact_token_limit` in its `config.toml`; without one the bar
-has no tick. A dotted tick marks where Claude Code's idle compaction starts (200k, or
+has no tick. A dotted tick (off until you turn it on in Settings) marks where Claude Code's idle compaction starts (200k, or
 `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`; none with `"idleCompaction": false`): a conversation that large, left
 idle about 54 minutes, is compacted before its one-hour prompt cache expires, and the panel says when that
 happens. Right after a compaction the size is unknown until the next reply. The panel names the
@@ -219,13 +253,20 @@ between turns, resuming a stopped agent for it.
 **Usage.** The top bar shows how full each of your Claude account's usage limits is (the 5-hour window, the
 week, and any per-model limit Anthropic reports), asked once a minute from the endpoint Claude Code's own
 `/usage` uses, with Claude Code's sign-in on this computer (its credentials file, or the macOS keychain).
-`u` opens the split: each limit as a bar cut into the Claude Code sessions on this computer that spent it in
-its window, and a list of them with their estimated part of the limit and their share of this computer's
-use; the session panel names its own. Anthropic reports only how full a limit is, so the split is an
+`u` opens them. With **Each session's estimated share** turned on in Settings, it shows the split too: each limit
+as a bar cut into the Claude Code sessions on this computer that spent it in its window, and a list of them with
+their estimated part of the limit and their share of this computer's use; the session panel names its own. Anthropic reports only how full a limit is, so the split is an
 estimate: every request in the transcripts (subagents count to their session, each request once) is weighed
 at API price ratios (output 5x, cache reads 0.1x, cache writes 1.25x or 2x for the one-hour cache; Opus and
 newer families 5x, Sonnet 3x, Haiku 1x), and a per-model limit counts that model's requests only. Use on
 claude.ai or other computers is in a limit's total but in no session.
+
+**Settings** (`,` or the palette) choose what the board shows: the context bar in the session list (off)
+and in the session panel (on, with Compact now; the palette has it either way), the auto-compact tick (on),
+the idle-compaction tick (off), usage limits in the top bar (on; while off, Anthropic is not asked and the
+keychain is not read), and each session's estimated share (off; while off, no transcript is read for it).
+They are a setting of this server (`~/.convos/orchestrate/settings.json`, which keeps only what you
+changed), so every tab and paired device shows the same.
 
 **Usage limits.** When the provider's usage limit stops a session's turn, the IDE shows it on the
 session (in the list, the header, and the session panel, with the provider's own notice) until the
@@ -239,15 +280,23 @@ app server, and what every Codex session held for the limit goes out at once, si
 the account, and each Codex session started here whose turn the limit stopped continues. When Codex
 says usage is allowed again (a reset used elsewhere), held words go out too and the panel offers
 **Continue**; the time is kept in `resets.json` beside the sessions. Claude Code and Muse offer no
-reset orchestrate can redeem or read, so when you reset or extend that usage yourself, **Usage is
-back · continue** on a held session tells orchestrate: held words go out to every session of that
-provider, and each one started here whose turn the limit stopped continues. An agent that hits the
-limit again shows it again.
+reset orchestrate can redeem, so when you reset or extend that usage yourself, **Usage is back**
+tells orchestrate: on the note above the composer (**send now** when words wait), on the header's
+usage-limit badge, and in the session panel. Held words go out to every session of that provider,
+and each one started here whose turn the limit stopped continues. Without a press, a Claude Code
+session's held words also go out as soon as Anthropic's usage report, asked after the stop (once a
+minute while words wait, and only while usage limits are on in Settings), shows every limit of the
+account below 100%; this release only sends held words, as a reset at the notice's time would. A
+stop within ten minutes of an earlier release waits for its notice's time, since the report did not
+foresee it. An agent that hits the limit again shows it again.
 
 **Questions.** Several open questions read as one stack under **Needs you**: the one in focus
 (else the oldest) is open, the rest are one line each, and `a` steps through them. A card shows
 the pictures and files the question rests on (the results it names by id, then the rest of its
-item's results); `Space` opens them in Quick Look. When you comment on the question's item after it
+item's results); `Space` opens them in Quick Look. It also shows what the agent wrote in the
+question's thread (its item's, or the session's) since you last wrote or answered there, up to the
+question: its last three messages, newest first, each a link to the thread. An explanation posted just
+before asking is on the card. When you comment on the question's item after it
 was asked, the card says so: the comment may have settled it. The agent receives that comment with
 the questions still open there and withdraws the ones it settled; you can also dismiss one (`⌫`
 or `×`), and the agent is told it was dismissed unanswered.
@@ -326,12 +375,33 @@ The pane scrolls as one: the session opens at its newest chat, a row at its head
 conversation, not record (what lasts belongs in rows and results), so a thread shows its newest
 10 messages; **Show earlier** pages back, and following a link to an older comment reveals it.
 
+**Session names.** A session is named by its agent (`join --title`) or its first prompt. Double-click the name in the session panel, press `F2`, or use **Rename** (also on a phone) to give it your own: Enter or leaving the field saves, Esc keeps the old one. A name you gave stays when the agent joins again with another title.
+
+**Session order.** The list starts oldest first, with each child session under its parent. Drag a
+session to another place among its siblings, or move the open one with `⌥⇧↑` `⌥⇧↓`; `1`-`9` follow
+the list. Sessions you never moved come after the ones you did, oldest first. The order is a setting
+of this server (`~/.convos/orchestrate/order.json`), so every open tab follows it at once.
+
+**Session groups.** Groups are only for you: named sections of the session list. Nesting makes sessions parent and child and lets
+their agents talk; a group does neither. No agent sees it, and it sends nothing between its sessions. `m` (also
+**Group** in the session panel, or the palette) puts the open session in a group, a new one you name there, or
+none; dragging a session onto a group's header or beside a session in another group does the same. A child
+session stays with its top-level session, so moving it moves that whole tree. Sessions outside any group come
+first, then your groups: drag a header onto another to move the group before it (top half) or after it
+(lower half), or use **Move the group up/down** in the palette. Click a header to fold it (this device
+only): a folded group hides all its sessions, the open one included (its header then carries the
+selection bar), its badge counts what needs you inside, and a dot marks anything unread; `1`-`9` follow
+what is visible. Rename a group with the pencil on its header (shown on hover; always on a phone) or a
+double-click; its `×` (or the palette) deletes the group and puts its sessions back outside any group. Groups are a setting of this server (`~/.convos/orchestrate/groups.json`).
+
 A row shows its results on one line, newest first: as many as fit, the selected one always among
 them, and `+N` for the rest. The right pane and Quick Look list them in the same order.
 
 | Keys | Action |
 |---|---|
 | `1`-`9`, `[` `]` | Switch session |
+| `⌥⇧↑` / `⌥⇧↓` | Move the session up / down the list (or drag it) |
+| `m` | Put the session in one of your groups, a new one, or none |
 | `j` `k`, `↑` `↓` | Select a row (from the session: the most relevant one) |
 | `⌘↑` / `⌘↓` | First current row (press again for the archive) / last row, following new rows |
 | `Esc` | Leave the row: back to the session, following new rows |
@@ -340,6 +410,7 @@ them, and `+N` for the rest. The right pane and Quick Look list them in the same
 | `+` `−` `0` (in Quick Look) | Zoom an image (also pinch, ⌘-scroll), fit it again; a click toggles fit and 100%; drag, scroll, or `Shift+arrows` pan; the minimap shows and moves the visible part. Zoomed views always draw from the full-resolution original |
 | `p` `m` `⇧←` `⇧→` (in Quick Look) | Video: play/pause, mute, seek 5 s (videos start playing when they open) |
 | `c` (in Quick Look) | Copy a text result whole: markdown, or text under a type browsers only download (JSON, a patch, a script), which the board shows in place, JSON indented. `⌘C` copies a selection, or everything when nothing is selected; the result's tile has a Copy button too |
+| CSV and TSV results | Read as tables, on the row (the first 5 rows) and in Quick Look (the first 1,000, with the header kept in view). Quoting follows RFC 4180: doubled quotes, separators and newlines inside quotes, CRLF, a BOM; the separator is whichever of `,` `;` tab splits the opening rows into the most columns consistently (`.tsv` is always tab). Cells stay literal text, so leading zeros, `=2+2` and `<b>` show as written; columns of numbers are right-aligned. Copy gives the original text and Download the file; past 2 MB only the start is read and shown, and the file is a download. |
 | `↵` / `o` | Open the selected result |
 | `c` | Comment on the selected row, or on the session when none is selected |
 | `⌘↵` / `Ctrl+↵` (while writing) | Send the comment; the composer lets go of focus so the board keys work again. `↵`, `⌥↵`, `⇧↵` start a new line |
@@ -354,7 +425,8 @@ them, and `+N` for the rest. The right pane and Quick Look list them in the same
 | `e`, `Shift+E` | Archive the row with everything under it, or bring it back (open work asks for a second `e`); archive every finished row |
 | `a` | Go to the question that needs you (also the needs-you badges) |
 | `i` | Convos on this computer; in it `s` / `Shift+S` sync local sessions / everything, `r` check again |
-| `u` | Usage limits and each session's share of them |
+| `u` | Usage limits (and each session's share, if turned on) |
+| `,` | Settings: notifications, theme, what the board shows, connection |
 | `⌘K`, `?` | Command palette, all shortcuts |
 
 The server binds `127.0.0.1`. API calls need the per-server token (set as a
@@ -376,12 +448,15 @@ fingerprint, and the connected devices.
   address. It is ECDSA P-256 with SHA-256, `serverAuth`, and valid for 397 days, so iOS accepts it. The
   certificate is renewed a month before it ends, and replaced when the address changes. This computer's
   own small CA signs it (10 years, name-constrained to the private ranges 10/8, 172.16/12 and
-  192.168/16, so it can never vouch for a real website). A phone warns about it once: check the SHA-256
+  192.168/16, and to no domain name at all, so it can never vouch for a real website). A phone warns about it once: check the SHA-256
   fingerprint shown in the dialog, then continue. Or install the CA on the phone once (see
   notifications below), and the warning is gone for good. The keys are kept in
   `~/.convos/orchestrate/tls/` (mode 600).
-- **Pairing.** The link only pairs. Each device that opens it gets a key of its own as a
-  `Secure; HttpOnly; SameSite=Strict` cookie, valid for a year, and the server keeps only its hash.
+- **Pairing.** The link only pairs, and only one device within 15 minutes. That device gets a key of
+  its own as a `Secure; HttpOnly; SameSite=Strict` cookie, valid for a year, and the server keeps only
+  its hash. The link is then used up and the dialog shows the next; a link shown has a minute left at
+  least, and turning the LAN on makes a new one. A used or stale link answers with a page that says to
+  scan the code again. A paired device that opens any link, even a used one, just opens the IDE.
   **New link** retires the QR code but keeps paired devices.
 - **Devices.** The dialog lists this computer's open tabs and every paired device: its name from the
   browser, its address, and whether it is connected now or when it was last seen. **Disconnect** signs
@@ -392,7 +467,11 @@ fingerprint, and the connected devices.
 - The setting and the paired devices are kept in `~/.convos/orchestrate/network.json` (mode 600) and
   survive restarts. The listener follows the address within 15 seconds when it changes; a phone then
   needs the new link.
-- Anyone who gets the link can pair while LAN is on. Switch back to Localhost when you are done.
+- **Starting things from a phone.** An app or command an agent attached (`attach --open`, `attach --run`)
+  still starts on the computer. On a phone or tablet its tile and preview name the computer, and a tap
+  asks first: the command and its folder, then **Run on COMPUTER** or Cancel. This computer's own tabs
+  start it at once, as before.
+- Switch back to Localhost when you are done.
 - **Notifications.** **Settings** (in the phone's menu, or the command palette) switches Web Push on for
   that browser. The server then sends a push whenever a new
   question or request appears in any open session, and none for one that is already open. **Send a test** sends
@@ -441,5 +520,38 @@ the same lists, grouped as sessions (with what each is doing), the open session'
 filtered as you type (Enter opens the first hit). The desktop command palette, with its shortcuts and desktop-only
 commands, stays on the desktop. Pages opened from the menu (Search, Usage, the Convos archive, Settings) are sheets
 too, with a **‹ Menu** chip back; one opened from Search or Settings leads back there. **Settings** holds the
-notification switch and test, the theme (Auto / Light / Dark), and the connection: the address, this device,
+notification switch and test, the theme (Auto / Light / Dark), what the board shows (context bars, usage limits), and the connection: the address, this device,
 and whether it trusts the certificate (with the one-time setup when it does not).
+
+### Credentials
+
+Agents need API keys and passwords, and anything typed into a chat stays in the agent's history. So
+an agent asks for credentials by name (`need-secret letterxpress-api-username letterxpress-api-key
+--why ...`), and the card shows one field per name: usernames as text, the rest masked. **Save in
+keychain** sends the values to the server, which writes each into this computer's login keychain
+(account `$USER`, service = its name) and answers the agent with the names only. A tool reads a value
+at the moment of use with `security find-generic-password -a "$USER" -s NAME -w`.
+
+- Values never reach the event log, the archive, the agent, or a command line: the server passes them
+  to `security -i` on stdin, hex-encoded. Each item trusts `/usr/bin/security`, so reading it later
+  needs no dialog on a Mac nobody sits at.
+- Tools that read the keychain themselves work as they are. One that wants an environment variable runs
+  under `secret-run`, which reads the values (`security -g`, since `-w` prints a value with a newline or
+  non-ASCII as bare hex) and replaces each in the command's output, also when a read splits it. That
+  stops accidental leaks (`curl -v`, a debug print), not code that encodes a value before printing it:
+  an agent runs code as you and can read what your tools read.
+- A credential card takes no typed answer; the board refuses one, so a value cannot slip into the
+  answer text.
+- The card works from a paired phone like any other, over the LAN's HTTPS; the list then records the
+  device as the one that set it.
+- **Logins that need a browser** (Claude Code, Codex, GitHub) are finished from any device, under
+  **Logins** on the same page. It shows each CLI's status (`claude auth status`, `codex login status`,
+  `gh auth status`) and starts its login on this computer, with no browser to open: `codex login
+  --device-auth` and `gh auth login --web --clipboard=false` show a link and a one-time code to enter
+  there; `claude auth login` shows a link, and the code its page gives back goes in a field that passes
+  it to the CLI. Cancel stops the CLI, and a code expires after 15 minutes. The token stays wherever
+  that CLI keeps it; orchestrate stores and logs none of it. An agent that meets a CLI that is not
+  logged in asks with `need`.
+- **Credentials and logins** in the command palette lists what orchestrate saved, with who set it and when and
+  whether it is still in the keychain, adds one by hand, and deletes one. Only names and these notes
+  are kept, in `~/.convos/orchestrate/credentials.json`; orchestrate deletes nothing it did not save.

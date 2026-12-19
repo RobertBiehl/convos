@@ -1,11 +1,11 @@
 // Convos Orchestrate: keyboard-first agentic IDE. Preact + htm, no build step.
-import { html, render, useState, useEffect, useRef, useLayoutEffect } from "/vendor/preact-htm.js";
+import { html, render, useState, useEffect, useRef, useLayoutEffect, useMemo } from "/vendor/preact-htm.js";
 
 // ---------------------------------------------------------------- state
 const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem("orch." + k)); localStorage.setItem("orch." + k, JSON.stringify(v)); } catch { return null; } };
 const S = {
   sessions: [], meta: null, cur: null, detail: {}, sel: {}, collab: null,
-  overlay: null, closed: false, toast: null, pulses: {}, conn: false, askFocus: null, askPick: {}, drafts: {}, attach: {}, drop: false, optimistic: {}, res: {}, shown: {},
+  overlay: null, closed: false, order: [], groups: { groups: [], of: {} }, folded: store("folded") || {}, renamingGroup: null, dropGroup: null, settings: {}, dropAt: null, toast: null, pulses: {}, conn: false, askFocus: null, askPick: {}, drafts: {}, attach: {}, drop: false, optimistic: {}, res: {}, shown: {},
   seen: store("seen") || {}, prev: {},
 };
 let paint = () => {}, followLatest = () => {}, holdDetail = () => {};
@@ -60,6 +60,7 @@ const provName = (p) => PROV_NAME[p] || p;
 const home = (p) => S.meta && p?.startsWith(S.meta.home) ? "~" + p.slice(S.meta.home.length) : p;
 const span = (s) => s < 45 ? "now" : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
 const ago = (ts) => ts ? span((Date.now() - new Date(ts)) / 1000) : "";
+const rel = (s) => s === "now" ? "just now" : `${s} ago`;
 // an agent's estimate for an open row: how long is left, or how far past it the row is (the 30 s repaint keeps it current)
 function etaOf(it) {
   if (!it.eta || !["planned", "working", "blocked"].includes(it.status)) return null;
@@ -70,6 +71,10 @@ const Eta = ({ it }) => {
   const e = etaOf(it);
   return html`
     ${it.wake ? html`<span class="eta">${G.clock}${it.wake.at ? "Wake " + new Date(it.wake.at).toLocaleString() : "Waiting for event"}</span>` : null}
+    ${it.missed ? html`<span class="eta late" title=${`The session was closed from ${new Date(it.missed.closed).toLocaleString()}, so this follow-up did not run; it never fires late`}>${G.clock}Follow-up due ${new Date(it.missed.at).toLocaleString()} missed while closed</span>` : null}
+    ${it.suspended ? (it.suspended.at && new Date(it.suspended.at) <= Date.now()
+      ? html`<span class="eta late" title="Suspended when the session closed and not restored before its time">${G.clock}Follow-up ${new Date(it.suspended.at).toLocaleString()} not restored</span>`
+      : html`<span class="eta paused" title="Suspended when the session closed: it runs only if you restore it">${G.clock}Follow-up ${it.suspended.at ? new Date(it.suspended.at).toLocaleString() : "on event"} suspended<button class="restore" onClick=${(e) => { e.stopPropagation(); act({ kind: "restore", item: it.id }, `Follow-up on ${it.id} restored`); }}>Restore</button></span>`) : null}
     ${e ? html`<span class="eta ${e.late ? "late" : ""}" title=${e.title}>${G.clock}${e.text}</span>` : null}`;
 };
 // the provider's usage limit stopped this session's last turn: words wait until a minute after the reset, then go out
@@ -80,6 +85,11 @@ function limitOf(s) {
   const t = l.resets && new Date(l.resets), wait = !!t && t - Date.now() + 60000 > 0, hit = clock(new Date(l.at));
   return { wait, hit, at: t && clock(t), go: t && clock(new Date(+t + 60000)), released: l.released && clock(new Date(l.released)), title: l.text, short: !t ? "Usage limit · no reset time" : wait ? `Usage limit · resets ${clock(t)}` : `Usage limit reset ${clock(new Date(l.released || t))} · not resumed` };
 }
+// the user knows the usage is back before the notice's time (reset, or bought more): held words go out, stopped sessions carry on.
+// Codex says itself when usage is allowed again, and lifts a limit with a reset (CodexReset)
+const Lift = ({ s, label, cls = "lift" }) => s.provider === "codex" ? null : html`<button class=${cls} title=${`For when your ${provName(s.provider)} usage is back before this reset (you reset it, or bought more): every session this limit stopped carries on, and held messages go out`} onClick=${(e) => { e.stopPropagation(); act({ kind: "lifted", session: s.id }, s.pending ? "Usage marked as back; held messages go out" : "Usage marked as back; stopped sessions carry on"); }}>${label}</button>`;
+// Anthropic's usage report, while Settings > Usage limits is on, lifts a Claude limit by itself once every limit is below 100%
+const sooner = (s) => s.provider === "claude-code" && S.settings.usage ? ", or sooner once Anthropic reports it lifted" : "";
 // a Codex limit can be lifted early with one of the user's usage-limit resets, which covers the whole Codex account
 const OUTCOMES = { reset: "Usage reset", nothingToReset: "Codex says your usage needs no reset right now", noCredit: "No usage-limit resets are left", alreadyRedeemed: "That reset was already used; try again" };
 function CodexReset() {
@@ -102,7 +112,7 @@ function CodexReset() {
       <div class="btns"><button class="abtn primary" disabled=${busy} onClick=${use}>${busy ? "Resetting…" : "Yes, use a reset"}</button><button class="abtn" disabled=${busy} onClick=${() => setAsking(false)}>Cancel</button></div></div>`
     : html`<div class="btns resetbtn"><button class="abtn" onClick=${() => setAsking(true)}>Use a reset · ${r.available} left</button></div>`;
 }
-const LimitPill = ({ s }) => { const l = limitOf(s); return l ? html`<span class="pill limit" title=${l.title}>${G.clock}${l.short}</span>` : null; };
+const LimitPill = ({ s }) => { const l = limitOf(s); return l ? html`<span class="pill limit" title=${l.title}>${G.clock}${l.short}${l.wait ? html`<${Lift} s=${s} label="Usage is back" />` : null}</span>` : null; };
 const initials = (a) => a === "user" ? "you" : a === "agent" ? "A" : a === "orchestrate" ? "O" : a.slice(0, 2).toUpperCase();
 const K = (...keys) => keys.map((k) => html`<kbd>${k}</kbd>`);
 const Hot = ({ k, children }) => html`<span class="hot">${[].concat(k).map((x) => html`<kbd>${x}</kbd>`)}${children}</span>`;
@@ -119,7 +129,7 @@ function md(src) {
   const flush = () => { if (para.length) out.push(`<p>${inline(para.join("\n")).replace(/\n/g, "<br>")}</p>`); para = []; if (list) out.push(`</${list}>`); list = null; };
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
-    if (l.startsWith("```")) { flush(); const body = []; while (++i < lines.length && !lines[i].startsWith("```")) body.push(lines[i]); out.push(`<pre><code>${esc(body.join("\n"))}</code></pre>`); continue; }
+    if (l.startsWith("```")) { flush(); const body = []; while (++i < lines.length && !lines[i].startsWith("```")) body.push(lines[i]); out.push(/^```\s*chart\b/.test(l) ? chart(body, l.slice(3)) : `<pre><code>${esc(body.join("\n"))}</code></pre>`); continue; }
     let m;
     if ((m = l.match(/^(#{1,4})\s+(.*)/))) { flush(); out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); continue; }
     if ((m = l.match(/^\s*([-*]|\d+\.)\s+(.*)/))) { const kind = /\d/.test(m[1]) ? "ol" : "ul"; if (para.length) { const p = para; para = []; out.push(`<p>${inline(p.join("\n"))}</p>`); } if (list !== kind) { if (list) out.push(`</${list}>`); out.push(`<${kind}>`); list = kind; } out.push(`<li>${inline(m[2])}</li>`); continue; }
@@ -137,6 +147,55 @@ function md(src) {
   flush();
   return refs(out.join(""));
 }
+
+// ```chart [log] fence: CSV, x in the first column, up to 8 numeric series -> SVG line chart with legend, end labels, hover readout, table view
+const CW = 640, CH = 210, fmt = (v) => Math.abs(v) >= 1e5 || (v && Math.abs(v) < 1e-3) ? v.toExponential(1) : +v.toPrecision(4) + "";
+function ticks(lo, hi, log) {
+  if (log) { const e = []; for (let k = Math.floor(lo); k <= Math.ceil(hi); k++) for (const m of hi - lo < 2.5 ? [1, 2, 5] : [1]) if (k + Math.log10(m) >= lo - 1e-9 && k + Math.log10(m) <= hi + 1e-9) e.push(k + Math.log10(m)); return e.length > 6 ? e.filter((_, i) => i % Math.ceil(e.length / 6) === 0) : e.length ? e : [lo, hi]; }
+  const unit = 10 ** Math.floor(Math.log10(hi - lo)), step = [0.1, 0.2, 0.5, 1, 2, 5, 10].map((m) => m * unit).find((st) => (hi - lo) / st <= 6), out = [];
+  for (let t = Math.ceil(lo / step) * step; t <= hi + step * 1e-9; t += step) out.push(+t.toPrecision(12));
+  return out;
+}
+function chart(body, info) {
+  const rows = body.filter((l) => l.trim()).map((l) => l.split(",").map((c) => c.trim())), raw = `<pre><code>${esc(body.join("\n"))}</code></pre>`;
+  if (rows.length < 2 || rows[0].length < 2) return raw;
+  const log = /\blog\b/.test(info), [head, ...data] = rows, names = head.slice(1, 9), num = data.every((r) => r[0] !== "" && isFinite(r[0]));
+  const val = (c) => c === undefined || c === "" || !isFinite(c) || (log && +c <= 0) ? null : log ? Math.log10(+c) : +c;
+  const ys = names.map((_, k) => data.map((r) => val(r[k + 1]))), all = ys.flat().filter((v) => v !== null), X = data.map((r, i) => num ? +r[0] : i);
+  if (!all.length) return raw;
+  let lo = Math.min(...all), hi = Math.max(...all), x0 = Math.min(...X), x1 = Math.max(...X);
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const yt = ticks(lo, hi, log), multi = names.length > 1, L = 50, R = CW - (multi && names.length <= 4 ? 96 : 14), T = 8, B = CH - 24;
+  const px = (x) => L + (x - x0) / (x1 - x0 || 1) * (R - L), py = (v) => B - (v - lo) / (hi - lo) * (B - T);
+  const path = (vs) => vs.map((v, i) => v === null ? "" : `${i && vs[i - 1] !== null ? "L" : "M"}${px(X[i]).toFixed(1)} ${py(v).toFixed(1)}`).join("");
+  const xt = num ? ticks(x0, x1, false).map((t) => [px(t), fmt(t)]) : [...new Set([0, ...[1, 2, 3, 4].map((k) => Math.round(k * (data.length - 1) / 5)), data.length - 1])].map((i) => [px(i), data[i][0]]);
+  const ends = names.map((n, k) => [n, ys[k].findLast((v) => v !== null), k]).filter(([, v]) => v !== undefined).map(([n, v, k]) => [n, py(v), k]).sort((a, b) => a[1] - b[1]);
+  ends.forEach((e, j) => { if (j && e[1] - ends[j - 1][1] < 12) e[1] = ends[j - 1][1] + 12; });
+  const svg = `<svg viewBox="0 0 ${CW} ${CH}" role="img" aria-label="${esc(names.join(", "))} by ${esc(head[0])}">`
+    + yt.map((t) => `<line class="grid" x1="${L}" x2="${R}" y1="${py(t)}" y2="${py(t)}"/><text class="tick" x="${L - 6}" y="${py(t) + 3.5}" text-anchor="end">${esc(fmt(log ? 10 ** t : t))}</text>`).join("")
+    + `<line class="axis" x1="${L}" x2="${R}" y1="${B}" y2="${B}"/>` + xt.map(([x, t]) => `<text class="tick" x="${x}" y="${B + 15}" text-anchor="middle">${esc(String(t))}</text>`).join("")
+    + ys.map((vs, k) => `<path class="line" d="${path(vs)}" stroke="var(--series-${k + 1})"/>`).join("")
+    + (multi && names.length <= 4 ? ends.map(([n, y]) => `<text class="end" x="${R + 6}" y="${y + 3.5}">${esc(n)}</text>`).join("") : "")
+    + `<line class="xh" x1="0" x2="0" y1="${T}" y2="${B}"/>` + names.map((_, k) => `<circle class="dot" r="4" cx="0" cy="0" fill="var(--series-${k + 1})"/>`).join("") + "</svg>";
+  const hover = esc(JSON.stringify({ xn: head[0], x: data.map((r) => r[0]), px: X.map(px), s: names.map((n, k) => [n, data.map((r) => r[k + 1] ?? ""), ys[k].map((v) => v === null ? null : py(v))]) }));
+  const legend = `<div class="clegend">${names.map((n, k) => `<span>${multi ? `<i style="background:var(--series-${k + 1})"></i>` : ""}${esc(n)}</span>`).join("")}${head.length > 9 ? `<span class="more">+${head.length - 9} more in the table</span>` : ""}${log ? '<span class="more">log scale</span>' : ""}</div>`;
+  const table = `<details class="ctable"><summary>Table</summary><table><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${data.map((r) => `<tr>${head.map((_, k) => `<td>${esc(r[k] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></details>`;
+  return `<div class="chart" data-chart="${hover}">${legend}${svg}<div class="ctip" hidden></div>${table}</div>`;
+}
+document.addEventListener("pointermove", (e) => {
+  const c = e.target.closest?.(".chart svg")?.parentNode;
+  document.querySelectorAll(".chart.on").forEach((o) => o !== c && (o.classList.remove("on"), o.querySelector(".ctip").hidden = true));
+  if (!c) return;
+  const d = c._d ||= JSON.parse(c.dataset.chart), svg = c.querySelector("svg"), r = svg.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * CW;
+  const i = d.px.reduce((b, p, j) => Math.abs(p - x) < Math.abs(d.px[b] - x) ? j : b, 0), tip = c.querySelector(".ctip");
+  c.classList.add("on");
+  svg.querySelector(".xh").setAttribute("transform", `translate(${d.px[i]} 0)`);
+  svg.querySelectorAll(".dot").forEach((dot, k) => { const y = d.s[k][2][i]; dot.style.display = y === null ? "none" : ""; if (y !== null) dot.setAttribute("transform", `translate(${d.px[i]} ${y})`); });
+  tip.innerHTML = `<b>${esc(d.xn)} ${esc(d.x[i])}</b>` + d.s.map(([n, v], k) => `<div>${d.s.length > 1 ? `<i style="background:var(--series-${k + 1})"></i>` : ""}${esc(n)}<span>${esc(v[i] || "-")}</span></div>`).join("");
+  tip.hidden = false;
+  const box = c.getBoundingClientRect(), at = r.left - box.left + d.px[i] / CW * r.width, w = tip.offsetWidth;
+  tip.style.left = `${at + 14 + w > box.width ? at - 14 - w : at + 14}px`; tip.style.top = `${r.top - box.top + 6}px`;
+});
 
 // references: i3 row, a2 result, q1 question, c5 comment, o… session, o…:i3 something in another session. Only ids that exist become links.
 const REF = /(^|[^\w/#:.=?&-])(?:(o[0-9a-f]{11})(?::([icqa][1-9]\d*))?|([icqa][1-9]\d*))(?![\w-])/g;
@@ -157,7 +216,7 @@ const refLink = (sid, id, text, cls = "ref") => { const label = sid && refTarget
 function refs(text) {
   let skip = 0;
   return text.split(/(<[^>]+>)/g).map((p) => {
-    if (p.startsWith("<")) { if (/^<(a|code)[\s>]/.test(p)) skip++; else if (/^<\/(a|code)>/.test(p)) skip--; return p; }
+    if (p.startsWith("<")) { if (/^<(a|code|svg)[\s>]/.test(p)) skip++; else if (/^<\/(a|code|svg)>/.test(p)) skip--; return p; }
     return skip ? p : p.replace(REF, (m, pre, sid, sub, local) => { const link = refLink(sid || S.cur, sid ? sub : local); return link ? pre + link : m; });
   }).join("");
 }
@@ -248,13 +307,47 @@ const G = {
 };
 
 // ---------------------------------------------------------------- derived views
+// your order of the list first, then the sessions you never moved, oldest first; a child session stays under its parent. Sessions
+// outside any group come first, then each of your groups in your order; a folded group shows none of its sessions
+const byOrder = () => { const rank = new Map(S.order.map((id, n) => [id, n])); return (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || a.created.localeCompare(b.created); };
 function ordered() {
-  const vis = S.sessions.filter((s) => S.closed || !s.closed || s.id === S.cur), ids = new Set(vis.map((s) => s.id)), kids = {};
+  const vis = S.sessions.filter((s) => S.closed || !s.closed || s.id === S.cur), ids = new Set(vis.map((s) => s.id)), kids = {}, by = byOrder(), out = [];
   for (const s of vis) { const p = s.parent?.split(":")[0]; (kids[p && ids.has(p) ? p : ""] ||= []).push(s); }
-  const out = [], walk = (k, depth) => (kids[k] || []).sort((a, b) => a.created.localeCompare(b.created)).forEach((s) => { out.push({ s, depth }); walk(s.id, depth + 1); });
-  walk("", 0);
+  const tree = (list, depth, up, g) => list.sort(by).forEach((s) => { out.push({ s, depth, up, g }); tree(kids[s.id] || [], depth + 1, s.id, g); });
+  for (const g of ["", ...S.groups.groups.map((x) => x.id)]) {
+    const at = out.length;
+    tree((kids[""] || []).filter((s) => groupOf(s) === g), 0, "", g);
+    if (S.folded[g]) out.length = at;
+  }
   return out;
 }
+// groups are yours alone: no agent sees them and a group sends nothing. A session's top-level ancestor decides its group
+const topOf = (s) => { for (let p; s.parent && (p = S.sessions.find((x) => x.id === s.parent.split(":")[0])); s = p); return s; };
+const groupOf = (s) => { const g = S.groups.of[topOf(s).id]; return S.groups.groups.some((x) => x.id === g) ? g : ""; };
+const groupName = (s) => S.groups.groups.find((x) => x.id === groupOf(s))?.name;
+async function saveGroups(next, msg) {
+  const was = S.groups;
+  set({ groups: next });
+  try { set({ groups: await api.post("/api/groups", next) }); if (msg) toast(msg); } catch (e) { set({ groups: was }); fail(e); }
+}
+// a session goes into a group (a new one when named), or out of any with no group; a child session takes its top-level session along
+function moveToGroup(s, g, name) {
+  const top = topOf(s), id = name ? `g${[...crypto.getRandomValues(new Uint8Array(3))].map((b) => b.toString(16).padStart(2, "0")).join("")}` : g;
+  const groups = name ? [...S.groups.groups, { id, name }] : S.groups.groups, of = Object.fromEntries([...Object.entries(S.groups.of).filter(([k]) => k !== top.id), ...(id ? [[top.id, id]] : [])]);
+  saveGroups({ groups, of }, `Moved ${top.id === s.id ? "" : `${top.title} and its sessions `}${id ? `to ${groups.find((x) => x.id === id).name}` : "out of its group"}`);
+}
+const deleteGroup = (g) => saveGroups({ groups: S.groups.groups.filter((x) => x.id !== g.id), of: Object.fromEntries(Object.entries(S.groups.of).filter(([, v]) => v !== g.id)) }, `Deleted the group ${g.name}; its sessions stay`);
+const renameGroup = (g, name) => saveGroups({ ...S.groups, groups: S.groups.groups.map((x) => x.id === g.id ? { ...x, name } : x) });
+// a group moves to just before or after another (a header dragged onto a header), or one step with the palette
+function placeGroup(id, to, after) {
+  const rest = S.groups.groups.filter((x) => x.id !== id);
+  rest.splice(rest.findIndex((x) => x.id === to) + (after ? 1 : 0), 0, S.groups.groups.find((x) => x.id === id));
+  saveGroups({ ...S.groups, groups: rest });
+}
+const shiftGroup = (id, delta) => { const list = S.groups.groups, to = list[list.findIndex((x) => x.id === id) + delta]; if (to) placeGroup(id, to.id, delta > 0); };
+let draggedGroup = null;
+// folding is this device's choice
+function fold(g) { const { [g]: was, ...rest } = S.folded; set({ folded: was ? rest : { ...rest, [g]: true } }); store("folded", S.folded); }
 function flatItems(d) {
   const kids = {};
   for (const i of Object.values(d.items)) (kids[i.parent || ""] ||= []).push(i);
@@ -308,13 +401,48 @@ const cur = () => S.sessions.find((s) => s.id === S.cur);
 const det = () => S.detail[S.cur];
 const selected = () => { const d = det(); return d && S.sel[S.cur] && d.items[S.sel[S.cur]] ? d.items[S.sel[S.cur]] : null; };
 const childrenOf = (sid, item) => S.sessions.filter((s) => item ? s.parent === `${sid}:${item}` : s.parent?.split(":")[0] === sid);
-const openAsks = (d) => Object.values(d.asks).filter((a) => !a.answer && !a.cancelled);
+// an owner action past its expiry is closed, even before the server records it
+const openAsks = (d) => Object.values(d.asks).filter((a) => !a.answer && !a.cancelled && !(a.expires && new Date(a.expires) <= Date.now()));
 const commentsFor = (d, target) => [...Object.values(d.comments), ...(S.optimistic[S.cur] || [])].filter((c) => (c.target || null) === (target || null)).sort((a, b) => a.at.localeCompare(b.at));
 // the same bytes attached to one row twice (an agent re-attaching a file under a better name) are one result: the first stays
 // a row's current results, newest first: a result replaced by a newer version leaves the row (its id still leads to the newer one)
-const resultsFor = (d, target) => Object.values(d.attachments).filter((a) => (a.target || null) === (target || null) && !a.replaced_by).filter((a, n, xs) => !a.hash || xs.findIndex((x) => x.hash === a.hash) === n).reverse();
+const group = (xs, key) => xs.reduce((m, x) => (m.get(key(x))?.push(x) ?? m.set(key(x), [x]), m), new Map());
+// built once per load (a load replaces the detail object), so a board of hundreds of rows does not scan every result per row
+const looked = new WeakMap();
+const lookup = (d) => looked.get(d) || looked.set(d, {
+  results: new Map([...group(Object.values(d.attachments).filter((a) => !a.replaced_by), (a) => a.target || null)].map(([t, xs]) => [t, xs.filter((a, n) => !a.hash || xs.findIndex((x) => x.hash === a.hash) === n).reverse()])),
+  comments: group(Object.values(d.comments), (c) => c.target || null) }).get(d);
+const resultsFor = (d, target) => lookup(d).results.get(target || null) || [];
 const blobUrl = (a) => a.src || `/api/blob/${a.hash}?mime=${encodeURIComponent(a.mime || "")}&name=${encodeURIComponent(a.name)}`;
 // agents often write JSON on one line; it reads indented, or as written when it does not parse
+// CSV and TSV results read as tables. Quotes, doubled quotes, CRLF, newlines inside quotes and a BOM follow RFC 4180 (a stray quote
+// stays literal); the separator is the one of , ; tab that splits the opening rows into the most columns consistently. Cells stay
+// literal text: no formula is evaluated and no HTML rendered. Past 2 MB only the start is read; the file itself stays one download away.
+const TABLE_CAP = 2 << 20, isTable = (a) => a?.kind === "text" && (/^text\/(csv|tab-separated-values)/.test(a.mime || "") || /\.(csv|tsv)$/i.test(a.name || ""));
+const partial = (a) => isTable(a) && a.size > TABLE_CAP;
+const textOf = (a) => fetch(blobUrl(a), partial(a) ? { headers: { Range: `bytes=0-${TABLE_CAP - 1}` } } : {}).then((r) => r.text());
+function parseCsv(t, sep, limit = Infinity) {
+  const x = sep === "\t" ? "\\t" : sep, re = new RegExp(`("(?:[^"]|"")*"|[^${x}\\r\\n]*)(${x}|\\r?\\n|$)`, "y"), rows = [[]];
+  re.lastIndex = t.charCodeAt(0) === 0xfeff ? 1 : 0;
+  for (let m; rows.length <= limit && (m = re.exec(t));) {
+    rows[rows.length - 1].push(m[1][0] === '"' && m[1].length > 1 && m[1].endsWith('"') ? m[1].slice(1, -1).replace(/""/g, '"') : m[1]);
+    if (!m[0]) break;
+    if (m[2] !== sep) rows.push([]);
+  }
+  while (rows.length && rows[rows.length - 1].length <= 1 && !rows[rows.length - 1][0]) rows.pop();
+  return rows.slice(0, limit);
+}
+const sepOf = (a, t) => /tab-separated|\.tsv$/i.test(`${a.mime} ${a.name}`) ? "\t" : [",", ";", "\t"].map((sep) => { const r = parseCsv(t.slice(0, 1 << 16), sep, 20), n = r[0]?.length || 0; return [sep, n > 1 ? r.filter((x) => x.length === n).length * n : 0]; }).reduce((b, c) => c[1] > b[1] ? c : b)[0];
+const NUMERIC = /^[-+(]?[\d\s.,'\u2019]*\d[\d\s.,'\u2019]*%?\)?$/;
+function Table({ a, text, max = 1000, rows: shown = max }) {
+  const parsed = useMemo(() => parseCsv(text, sepOf(a, text), max + 2), [text]), cut = partial(a) ? parsed.slice(0, -1) : parsed;
+  const [head = [], ...body] = cut, more = body.length > max || partial(a), width = Math.max(head.length, ...body.slice(0, shown).map((r) => r.length));
+  const cols = [...Array(width).keys()], right = cols.map((c) => body.some((r) => r[c]) && body.every((r) => !r[c] || NUMERIC.test(r[c])));
+  const count = more ? `over ${Math.min(body.length, max).toLocaleString()} rows` : `${body.length.toLocaleString()} ${body.length === 1 ? "row" : "rows"}`;
+  return html`<div class="sheet"><div class="scroll"><table><thead><tr>${cols.map((c) => html`<th class=${right[c] ? "num" : ""}>${head[c] ?? ""}</th>`)}</tr></thead>
+    <tbody>${body.slice(0, shown).map((r, k) => html`<tr key=${k}>${cols.map((c) => html`<td class=${right[c] ? "num" : ""}>${r[c] ?? ""}</td>`)}</tr>`)}</tbody></table></div>
+    <div class="sfoot">${width} ${width === 1 ? "column" : "columns"} · ${count}${shown < Math.min(body.length, max) ? ` · ${shown} shown, open it for the rest` : more ? ` · the first ${Math.min(body.length, max).toLocaleString()} shown; download the file for all` : ""}</div></div>`;
+}
 const readable = (a, t) => { if (t === null || !/json/.test(a.mime || "")) return t; try { return JSON.stringify(JSON.parse(t), null, 2); } catch { return t; } };
 // outside a secure context (a page served over plain HTTP from another address) there is no clipboard API: selection copy still works
 const copyText = (t) => (navigator.clipboard ? navigator.clipboard.writeText(t) : new Promise((ok, no) => { const a = Object.assign(document.createElement("textarea"), { value: t }); document.body.append(a); a.select(); const done = document.execCommand("copy"); a.remove(); done ? ok() : no(new Error("This browser does not allow copying here")); })).then(() => toast("Copied"), fail);
@@ -356,6 +484,9 @@ function connect() {
   es.onopen = () => (set({ conn: true }), onScreen());
   // a stream that ends because this device was disconnected (or the link renewed) shows how to sign in again, not "reconnecting"
   es.onerror = () => { set({ conn: false }); fetch("/api/meta").then((r) => r.status === 401 && (es.close(), locked())).catch(() => {}); };
+  es.addEventListener("order", (e) => set({ order: JSON.parse(e.data) }));
+  es.addEventListener("settings", (e) => set({ settings: JSON.parse(e.data) }));
+  es.addEventListener("groups", (e) => set({ groups: JSON.parse(e.data) }));
   es.addEventListener("version", (e) => { const v = JSON.parse(e.data); if (!S.version) S.version = v; else if (v !== S.version) reloadInPlace(); });
   // the open session reloads on every change; a board cached from earlier reloads when it fell behind (or its agent received
   // words since), so switching back is current
@@ -417,8 +548,8 @@ function markSeen(ids) {
 function move(delta) {
   const d = det(); if (!d) return;
   const rows = navRows(d); if (!rows.length) return;
-  const i = rows.findIndex((r) => r.i.id === S.sel[S.cur]);
-  select(rows[i < 0 && Math.abs(delta) < 1e9 ? rows.findIndex((r) => r.i.id === relevant(d)) : Math.max(0, Math.min(rows.length - 1, (i < 0 ? rows.length - 1 : i) + delta))].i.id);
+  const i = rows.findIndex((r) => r.i.id === S.sel[S.cur]), start = i < 0 && Math.abs(delta) < 1e9 && relevant(d);
+  select(rows[start ? rows.findIndex((r) => r.i.id === start) : Math.max(0, Math.min(rows.length - 1, (i < 0 ? rows.length - 1 : i) + delta))].i.id);
 }
 function top() {
   const d = det(); if (!d) return;
@@ -432,9 +563,14 @@ function moveResult(delta) {
 }
 // links open in the browser; an app or command an agent attached starts on this Mac, through the server
 const outside = (r) => r.kind === "link" || r.kind === "app";
-const launchApp = async (a) => { if (await act({ kind: "launch", attachment: a.id })) toast(a.run ? `Running in a new Terminal window: ${a.run}` : `Opening ${a.name}`); };
+// from a phone or tablet an app or command still starts on the computer: the board says on which, and asks first
+const remote = () => S.net?.client === "lan", onHost = () => remote() ? ` on ${S.net.host || "the computer"}` : "";
+const launchApp = async (a, sure = !remote()) => {
+  if (!sure) return set({ overlay: { kind: "launch", a } });
+  if (await act({ kind: "launch", attachment: a.id })) toast(a.run ? `Running in a new Terminal window${onHost()}: ${a.run}` : `Opening ${a.name}${onHost()}`);
+};
 const openOutside = (r) => r.kind === "app" ? launchApp(r) : window.open(r.url, "_blank", "noopener,noreferrer");
-const appTitle = (a) => a.run ? `Runs in a new Terminal window, in ${home(a.cwd)}:\n${a.run}` : `Opens ${home(a.path)}`;
+const appTitle = (a) => a.run ? `Runs in a new Terminal window${onHost()}, in ${home(a.cwd)}:\n${a.run}` : `Opens ${home(a.path)}${onHost()}`;
 function look() { if (rowResults().length || selected()) set({ overlay: { kind: "look" } }); }
 function openSelected() {
   const list = rowResults(), a = list[Math.min(list.length - 1, resIdx(selected()?.id))];
@@ -447,6 +583,13 @@ function focusComposer() {
   requestAnimationFrame(() => { const t = document.querySelector(".composer textarea"); t?.focus(); });
 }
 function sessionChat() { select(null); focusComposer(); }
+// closing names the follow-ups it suspends and the owner actions it leaves open; reopening, the follow-ups missed meanwhile and those to restore
+const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+async function closeOrReopen(s) {
+  const r = await act({ kind: s.closed ? "reopen" : "close" });
+  if (r) toast([s.closed ? "Reopened" : "Closed · its board stays here", r.suspended.length && `${many(r.suspended.length, "follow-up")} ${s.closed ? "to restore on its row" : "suspended"}`, r.missed.length && `${many(r.missed.length, "follow-up")} missed while closed`,
+    r.expired.length && `${many(r.expired.length, "action")} expired`, r.actions.length && `${many(r.actions.length, "action")} still open`].filter(Boolean).join(" · "));
+}
 async function act(body, okText) {
   try { const r = await api.post("/api/act", { session: S.cur, ...body }); if (okText) toast(okText); scheduleDetail(S.cur); return r; } catch (e) { fail(e); }
 }
@@ -507,9 +650,10 @@ async function resolveAsk(ask, body, okText) {
   await act(body, okText);
   S.askPick[ask.id] = [];
 }
-const answer = (ask, choices, text = "") => resolveAsk(ask, { kind: "answer", ask: ask.id, choices, text }, ask.kind === "permission" ? `${choices[0]}` : ask.kind === "action" ? (choices[0] === "Done" ? "Marked done; the agent is told" : "Sent to the agent") : "Answer sent");
+// a credential card takes its values in its own fields (SecretFields), so the keys that answer other cards lead there
+const answer = (ask, choices, text = "") => ask.kind === "secret" ? document.querySelector(`[data-ask="${ask.id}"] input`)?.focus() : resolveAsk(ask, { kind: "answer", ask: ask.id, choices, text }, ask.kind === "permission" ? `${choices[0]}` : ask.kind === "action" ? (choices[0] === "Done" ? "Marked done; the agent is told" : "Sent to the agent") : "Answer sent");
 // what the agent waits on you for: a question, a permission, or an action only you can take (the agent's need)
-const ASK_LABEL = { permission: "Permission", action: "Your action", question: "Question" };
+const ASK_LABEL = { permission: "Permission", action: "Your action", question: "Question", secret: "Credentials" };
 // a question the conversation has moved past: it leaves the board, and the agent is told it was dismissed unanswered
 const dismiss = (ask) => ask.kind !== "permission" && resolveAsk(ask, { kind: "dismiss", ask: ask.id }, `${ask.id} dismissed; the agent is told`);
 // what a question rests on: the results it names, then the other results on its row; pictures first, as they decide most
@@ -518,6 +662,13 @@ function evidence(d, a) {
   const named = [...`${a.text} ${a.detail || ""}`.matchAll(/(?<![\w/#:.=?&-])a[1-9]\d*(?![\w-])/g)].map((m) => d.attachments[m[0]]).filter(Boolean);
   const all = [...named, ...(a.target ? resultsFor(d, a.target) : [])].filter((r, n, xs) => xs.findIndex((x) => x.id === r.id || (r.hash && x.hash === r.hash)) === n);
   return [...all.filter(isPic), ...all.filter((r) => !isPic(r))];
+}
+// what the agent wrote in the question's thread (its row, or the session) since the user last spoke there, up to the question:
+// an explanation posted just before asking is on the card, not only in a thread the user has to find; the newest comes first
+function lead(d, a) {
+  const here = (x) => (x.target || null) === (a.target || null);
+  const since = [...Object.values(d.comments).filter((c) => here(c) && c.actor === "user").map((c) => c.at), ...Object.values(d.asks).filter((q) => here(q) && q.answer).map((q) => q.answer.at)].filter((t) => t < a.at).reduce((m, t) => t > m ? t : m, "");
+  return Object.values(d.comments).filter((c) => here(c) && c.actor !== "user" && c.at > since && c.at <= a.at).sort((x, y) => y.at.localeCompare(x.at)).slice(0, 3);
 }
 function lookEvidence(a, list, n) {
   const r = list[n];
@@ -556,18 +707,62 @@ function commands() {
     { group: "Items", keys: ["⇧", "E"], label: "Archive every finished row", run: () => archive(true), when: d },
     { group: "Items", keys: ["↵"], label: "Open the selected result (or o)", phone: false, run: () => openSelected(), when: d },
     { group: "Sessions", keys: ["n"], label: "New session", run: newSession },
+    { group: "Sessions", keys: ["⌥", "⇧", "↑↓"], label: "Move the session up / down the list (or drag it there)", run: () => shiftSession(-1), when: s },
     { group: "Sessions", keys: ["r"], label: "Resume session", run: () => act({ kind: "resume" }, "Resuming…"), when: s && s.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" },
     { group: "Sessions", keys: ["x"], label: "Stop session", run: () => act({ kind: "stop" }, "Stopping…"), when: s && s.origin === "gui" && s.live },
     { group: "Sessions", keys: ["⇧", "R"], label: "Restart session on its conversation (applies an agent update)", run: restartSession, when: s && s.agent },
-    { group: "Sessions", keys: ["⇧", "X"], label: s?.closed ? "Reopen session" : "Close session (keeps its board)", run: () => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed"), when: s },
+    { group: "Sessions", keys: ["F2"], label: "Rename session (also a double-click on its name)", run: () => set({ renaming: s.id }), when: s },
+    { group: "Sessions", keys: ["m"], label: s && groupName(s) ? `Move to another group (now in ${groupName(s)})` : "Put the session in a group (only for you; agents never see groups)", run: () => set({ overlay: { kind: "group" } }), when: s },
+    { group: "Sessions", keys: [], label: `Rename the group ${s && groupName(s)}`, run: () => set({ renamingGroup: groupOf(s) }), when: s && groupName(s) },
+    { group: "Sessions", keys: [], label: `Move the group ${s && groupName(s)} up the list`, run: () => shiftGroup(groupOf(s), -1), when: s && groupName(s) && S.groups.groups[0].id !== groupOf(s) },
+    { group: "Sessions", keys: [], label: `Move the group ${s && groupName(s)} down the list`, run: () => shiftGroup(groupOf(s), 1), when: s && groupName(s) && S.groups.groups.at(-1).id !== groupOf(s) },
+    { group: "Sessions", keys: [], label: `Delete the group ${s && groupName(s)} (its sessions stay)`, run: () => deleteGroup(S.groups.groups.find((x) => x.id === groupOf(s))), when: s && groupName(s) },
+    { group: "Sessions", keys: ["⇧", "X"], label: s?.closed ? "Reopen session" : "Close session (keeps its board)", run: () => closeOrReopen(s), when: s },
     { group: "Sessions", keys: ["."], label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: () => set({ closed: !S.closed }) },
+    { group: "View", keys: [], label: "Credentials and logins: what agents' tools may use on this computer", run: () => set({ overlay: { kind: "credentials" } }) },
     { group: "View", keys: ["i"], label: "Convos on this computer: is the archive current, sync, relay, disk", run: () => set({ overlay: { kind: "convos" } }) },
-    { group: "View", keys: ["u"], label: "Usage limits (5h, week) and each session's share", run: () => set({ overlay: { kind: "usage" } }) },
+    { group: "Sessions", keys: [], label: "Compact the conversation now (Claude Code's /compact)", run: () => act({ kind: "compact" }, "Compacting…"), when: s && s.origin === "gui" && s.provider === "claude-code" && !s.closed && !s.busy },
+    { group: "View", keys: ["u"], label: S.settings.usage_share ? "Usage limits (5h, week) and each session's share" : "Usage limits (5h, week)", run: () => set({ overlay: { kind: "usage" } }), when: S.settings.usage },
+    { group: "View", keys: [","], label: "Settings: notifications, theme, connection, context bars, usage limits", run: () => set({ overlay: { kind: "settings" } }) },
     { group: "View", keys: ["⇧", "L"], label: "Toggle light / dark", run: toggleTheme },
-    { group: "View", keys: [], label: "Settings: notifications, theme, connection", run: () => set({ overlay: { kind: "settings" } }) },
     { group: "View", keys: ["⌘", "K"], label: "Command palette", phone: false, run: () => set({ overlay: { kind: "palette" } }) },
     { group: "View", keys: ["?"], label: "Keyboard shortcuts", run: () => set({ overlay: { kind: "help" } }) },
   ];
+}
+// moves a session to just before or after a sibling in your order: the list changes at once and steps back if saving fails
+async function place(id, to, after) {
+  const was = S.order, all = [...S.sessions].sort(byOrder()).map((s) => s.id).filter((x) => x !== id);
+  all.splice(all.indexOf(to) + (after ? 1 : 0), 0, id);
+  set({ order: all });
+  try { await api.post("/api/order", { order: all }); } catch (e) { set({ order: was }); fail(e); }
+}
+function shiftSession(delta) {
+  const rows = ordered(), me = rows.find((r) => r.s.id === S.cur), sibs = rows.filter((r) => r.up === me?.up), to = sibs[sibs.indexOf(me) + delta];
+  if (me && to) place(me.s.id, to.s.id, delta > 0);
+}
+// a dragged session lands beside the hovered row's ancestor that shares its parent: before it from that row's top half, after its
+// whole subtree from anywhere lower; one line shows the spot, at the indent the session lands on
+let dragged = null;
+function dragOver(e, rows, i) {
+  const me = rows.find((r) => r.s.id === dragged), at = (id) => rows.findIndex((r) => r.s.id === id);
+  let j = i;
+  while (me && j >= 0 && rows[j].up !== me.up) j = rows[j].up ? at(rows[j].up) : -1;
+  if (!me || j < 0 || rows[j] === me) return S.dropAt && set({ dropAt: null });
+  e.preventDefault();
+  const r = e.currentTarget.getBoundingClientRect(), after = i !== j || e.clientY > r.top + r.height / 2;
+  let end = j; while (after && rows[end + 1]?.depth > rows[j].depth) end++;
+  const list = e.currentTarget.parentElement, el = (n) => list.querySelector(`[data-session="${rows[n].s.id}"]`).getBoundingClientRect(), top = list.getBoundingClientRect();
+  const y = Math.round((after ? el(end).bottom : el(j).top) - top.top + list.scrollTop), x = Math.round(el(j).left - top.left);
+  if (S.dropAt?.y !== y || S.dropAt.x !== x) set({ dropAt: { to: rows[j].s.id, after, y, x } });
+}
+// a top-level session dropped beside one in another group joins that group
+function dropped(e) {
+  e.preventDefault();
+  const d = S.dropAt, rows = ordered(), me = rows.find((r) => r.s.id === dragged), to = d && rows.find((r) => r.s.id === d.to);
+  set({ dropAt: null });
+  if (d && me) place(me.s.id, d.to, d.after);
+  if (me && to && me.up === "" && me.g !== to.g) moveToGroup(me.s, to.g);
+  dragged = null;
 }
 function cycle(delta) { const o = ordered(), i = o.findIndex((r) => r.s.id === S.cur); if (o.length) go(o[(i + delta + o.length) % o.length].s.id); }
 // every "needs you" signal lands here: the session, the row the question is on, and the question itself, ready for 1-9
@@ -595,8 +790,8 @@ function onKey(e) {
     "Meta+ArrowDown": () => { move(1e9); followLatest(); }, "Meta+ArrowUp": top, "End": () => { move(1e9); followLatest(); }, "Home": top,
     "Meta+ArrowRight": () => moveResult(1e9), "Meta+ArrowLeft": () => moveResult(-1e9),
     "Alt+ArrowDown": () => move(10), "Alt+ArrowUp": () => move(-10), "PageDown": () => move(10), "PageUp": () => move(-10),
-    "Meta+[": () => cycle(-1), "Meta+]": () => cycle(1), "Meta+Enter": () => openSelected(),
-  }[`${e.metaKey ? "Meta+" : ""}${e.altKey ? "Alt+" : ""}${k}`];
+    "Meta+[": () => cycle(-1), "Meta+]": () => cycle(1), "Meta+Enter": () => openSelected(), "Alt+Shift+ArrowUp": () => shiftSession(-1), "Alt+Shift+ArrowDown": () => shiftSession(1),
+  }[`${e.metaKey ? "Meta+" : ""}${e.altKey ? "Alt+" : ""}${e.shiftKey && k.startsWith("Arrow") ? "Shift+" : ""}${k}`];
   if (native) { e.preventDefault(); return native(); }
   if (mod || e.altKey) return;
   const d = det(), it = selected(), s = cur();
@@ -618,12 +813,12 @@ function onKey(e) {
     j: () => move(1), ArrowDown: () => move(1), k: () => move(-1), ArrowUp: () => move(-1), g: top, G: () => move(1e9),
     "[": () => cycle(-1), "]": () => cycle(1), Enter: () => openSelected(), l: () => moveResult(1), ArrowRight: () => moveResult(1), h: () => moveResult(-1), ArrowLeft: () => moveResult(-1),
     " ": look, Escape: () => select(null), e: () => archive(false), E: () => archive(true),
-    c: focusComposer, C: sessionChat, a: focusAsk, i: () => set({ overlay: { kind: "convos" } }), u: () => set({ overlay: { kind: "usage" } }),
+    c: focusComposer, C: sessionChat, a: focusAsk, i: () => set({ overlay: { kind: "convos" } }), u: () => S.settings.usage && set({ overlay: { kind: "usage" } }), ",": () => set({ overlay: { kind: "settings" } }),
     s: () => it && set({ overlay: { kind: "status", item: it.id } }), o: () => openSelected(),
     n: newSession, N: newSession,
     r: () => s?.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" && act({ kind: "resume" }, "Resuming…"), x: () => s?.origin === "gui" && s.live && act({ kind: "stop" }, "Stopping…"),
-    X: () => s && act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed · its board stays here"), R: () => s?.agent && restartSession(),
-    p: () => s?.parent && go(s.parent.split(":")[0]), ".": () => set({ closed: !S.closed }),
+    X: () => s && closeOrReopen(s), R: () => s?.agent && restartSession(),
+    p: () => s?.parent && go(s.parent.split(":")[0]), ".": () => set({ closed: !S.closed }), F2: () => s && set({ renaming: s.id }), m: () => s && set({ overlay: { kind: "group" } }),
     L: toggleTheme, "?": () => set({ overlay: { kind: "help" } }), "/": () => set({ overlay: { kind: "palette" } }),
   };
   if (map[k]) { e.preventDefault(); map[k](); }
@@ -642,12 +837,55 @@ const tok = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e
 function ContextBar({ c, busy, big }) {
   if (!c) return null;
   const at = (n) => `${Math.min(100, n / c.window * 100)}%`, near = c.used != null && c.compacts && c.used >= c.compacts * 0.85;
-  const size = c.used == null ? `Just compacted · its size shows with the next reply · ${tok(c.window)} window` : `${tok(c.used)} of ${tok(c.window)} context (${Math.round(c.used / c.window * 100)}%) · ${c.compacts ? `auto-compacts at ${tok(c.compacts)}${c.used < c.compacts ? `, ${tok(c.compacts - c.used)} left` : ""}` : "auto-compact off or unknown"}`;
+  const mark = S.settings.compact_mark, auto = !mark ? "" : ` · ${c.compacts ? `auto-compacts at ${tok(c.compacts)}${c.used < c.compacts ? `, ${tok(c.compacts - c.used)} left` : ""}` : "auto-compact off or unknown"}`;
+  const size = c.used == null ? `Just compacted · its size shows with the next reply · ${tok(c.window)} window` : `${tok(c.used)} of ${tok(c.window)} context (${Math.round(c.used / c.window * 100)}%)${auto}`;
   const due = c.idle && c.used >= c.idle && !busy && new Date(+new Date(c.at) + c.idle_after * 1000);
-  const idle = !c.idle ? null : due > Date.now() ? `Idle compaction at ${clock(due)} unless a message comes first` : c.used != null && c.used < c.idle ? `Idle compaction from ${tok(c.idle)}, ${tok(c.idle - c.used)} away` : `Idle compaction from ${tok(c.idle)} after ${Math.round(c.idle_after / 60)} min idle`;
+  const idle = !c.idle || !S.settings.idle_mark ? null : due > Date.now() ? `Idle compaction at ${clock(due)} unless a message comes first` : c.used != null && c.used < c.idle ? `Idle compaction from ${tok(c.idle)}, ${tok(c.idle - c.used)} away` : `Idle compaction from ${tok(c.idle)} after ${Math.round(c.idle_after / 60)} min idle`;
   return html`<div class="ctx ${big ? "big" : ""}" title=${idle ? `${size}\n${idle}` : size}>
-    <div class="ctxbar"><span class="fill ${near ? "near" : ""}" style=${{ width: at(c.used || 0) }} />${c.idle && c.idle < c.window ? html`<i class="mark idle" style=${{ left: at(c.idle) }} />` : null}${c.compacts ? html`<i class="mark" style=${{ left: at(c.compacts) }} />` : null}</div>
+    <div class="ctxbar"><span class="fill ${near ? "near" : ""}" style=${{ width: at(c.used || 0) }} />${idle && c.idle < c.window ? html`<i class="mark idle" style=${{ left: at(c.idle) }} />` : null}${mark && c.compacts ? html`<i class="mark" style=${{ left: at(c.compacts) }} />` : null}</div>
     <span class="ctxn">${big ? html`${size}${idle ? html`<br />${idle}` : null}` : c.used == null ? "compacted" : tok(c.used)}</span>
+  </div>`;
+}
+
+// a group's header folds it (marked when it holds the open session), moves when dragged onto another header, takes a top-level session
+// dropped on it, and renames on a double-click or its pencil; its badge counts what needs you inside, a folded one shows a dot for unread
+function GroupHead({ g, rows }) {
+  const members = S.sessions.filter((s) => groupOf(s) === g.id && (S.closed || !s.closed)), folded = S.folded[g.id];
+  const asks = members.reduce((n, s) => n + (s.asks || 0), 0), unread = members.some((s) => s.id !== S.cur && s.seq > (S.seen[s.id] || 0));
+  const over = (e) => {
+    if (draggedGroup) {
+      if (draggedGroup === g.id) return;
+      e.preventDefault();
+      // before this group from the header's top half, after its whole section (header and sessions) from the lower half
+      const head = e.currentTarget, r = head.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2, list = head.parentElement;
+      let end = head; while (after && end.nextElementSibling?.classList.contains("srow")) end = end.nextElementSibling;
+      const y = Math.round((after ? end.getBoundingClientRect().bottom + 3 : r.top - 4) - list.getBoundingClientRect().top + list.scrollTop);
+      if (S.groupAt?.id !== g.id || S.groupAt.y !== y) set({ groupAt: { id: g.id, after, y } });
+      return;
+    }
+    if (rows.find((r) => r.s.id === dragged)?.up !== "") return;
+    e.preventDefault(); e.stopPropagation();
+    if (S.dropAt || S.dropGroup !== g.id) set({ dropAt: null, dropGroup: g.id });
+  };
+  const drop = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (draggedGroup) { const at = S.groupAt, id = draggedGroup; draggedGroup = null; set({ groupAt: null }); if (at && id !== g.id) placeGroup(id, g.id, at.after); return; }
+    const s = S.sessions.find((x) => x.id === dragged); dragged = null; set({ dropGroup: null }); if (s && groupOf(s) !== g.id) moveToGroup(s, g.id);
+  };
+  const leave = (e) => { if (e.currentTarget.contains(e.relatedTarget)) return; if (S.dropGroup === g.id || S.groupAt?.id === g.id) set({ dropGroup: null, groupAt: null }); };
+  if (S.renamingGroup === g.id) {
+    const save = (e) => { const t = e.currentTarget.value.trim().replace(/\s+/g, " "); if (e.currentTarget.dataset.done) return; e.currentTarget.dataset.done = 1; set({ renamingGroup: null }); if (t && t !== g.name) renameGroup(g, t); };
+    const key = (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); save(e); } if (e.key === "Escape") { e.preventDefault(); e.currentTarget.dataset.done = 1; set({ renamingGroup: null }); } };
+    return html`<div class="ghead"><input class="grename" aria-label="Group name" value=${g.name} maxLength="60" ref=${(el) => el && document.activeElement !== el && (el.focus(), el.select())} onKeyDown=${key} onBlur=${save} /></div>`;
+  }
+  const here = folded && members.some((s) => s.id === S.cur);
+  return html`<div class="ghead ${folded ? "folded" : ""} ${here ? "cur" : ""} ${S.dropGroup === g.id ? "drop" : ""}" title=${`${folded ? "Unfold" : "Fold"}${here ? " · the open session is in here" : ""} · drag to reorder · double-click to rename · only you see groups`} onClick=${() => fold(g.id)} onDblClick=${() => set({ renamingGroup: g.id })}
+    draggable="true" onDragStart=${(e) => { draggedGroup = g.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", g.name); }} onDragEnd=${() => { draggedGroup = null; set({ groupAt: null }); }}
+    onDragOver=${over} onDragLeave=${leave} onDrop=${drop}>
+    <svg class="caret" viewBox="0 0 10 10"><path d="M2.5 3.5 5 6.5l2.5-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg><span class="gname">${g.name}</span><span class="gn">${members.length}</span>
+    ${asks ? html`<span class="badge">${asks}</span>` : folded && unread ? html`<span class="unread" />` : null}
+    <button class="gx gren" aria-label="Rename group" title="Rename the group (or double-click its name)" onClick=${(e) => { e.stopPropagation(); set({ renamingGroup: g.id }); }}><svg viewBox="0 0 16 16"><path d="M10.8 2.7l2.5 2.5-7.6 7.6-3.2.7.7-3.2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg></button>
+    <button class="gx gdel" aria-label="Delete group" title="Delete the group: its sessions stay, outside any group" onClick=${(e) => { e.stopPropagation(); deleteGroup(g); }}>×</button>
   </div>`;
 }
 
@@ -655,20 +893,24 @@ function Sidebar() {
   const rows = ordered(), closedCount = S.sessions.filter((s) => s.closed).length;
   return html`<aside class="side">
     <h6><span class="grow">Sessions</span><${Hot} k="n">new<//></h6>
-    <div class="sessions">
-      ${rows.map(({ s, depth }, i) => {
+    <div class="sessions" onDragLeave=${(e) => !e.currentTarget.contains(e.relatedTarget) && set({ dropAt: null })}>
+      ${["", ...S.groups.groups].map((g) => [g ? html`<${GroupHead} key=${`g-${g.id}`} g=${g} rows=${rows} />` : null, ...rows.map(({ s, depth, g: at }, i) => {
+        if (at !== (g ? g.id : "")) return null;
         const unread = s.id !== S.cur && s.seq > (S.seen[s.id] || 0);
-        return html`<div key=${s.id} data-session=${s.id} class="srow ${s.id === S.cur ? "cur" : ""} ${s.closed ? "closed" : ""} ${depth ? "child" : ""}" style=${depth > 1 ? { marginLeft: `${depth * 14}px` } : null} onClick=${() => go(s.id)}>
+        return html`<div key=${s.id} data-session=${s.id} class="srow ${s.id === S.cur ? "cur" : ""} ${s.closed ? "closed" : ""} ${depth ? "child" : ""}" style=${depth > 1 ? { marginLeft: `${depth * 14}px` } : null} onClick=${() => go(s.id)}
+          draggable="true" onDragStart=${(e) => { dragged = s.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", s.id); }} onDragOver=${(e) => dragOver(e, rows, i)} onDrop=${dropped} onDragEnd=${() => { dragged = null; set({ dropAt: null, dropGroup: null }); }}>
           <${SI} s=${s.status} />
           <div style="min-width:0">
             <div class="title">${s.title}</div>
-            <div class="sub">${s.limit ? html`<span class="lim" title=${s.limit.text}>${limitOf(s).short}</span>` : s.unheard?.length ? html`<span class="lim" title=${DEAF(s)}>not taking your messages</span>` : s.status === "working" && s.activity ? html`<span class="act">${s.activity.text}</span>` : s.status === "blocked" && s.why ? html`<span class="why" title=${s.why}>${s.why}</span>` : html`<span>${base(s.cwd)}</span><span>·</span><span>${ago(s.updated)}</span>`}</div>
+            <div class="sub">${s.limit ? html`<span class="lim" title=${s.limit.text}>${limitOf(s).short}</span>` : s.runtime?.error && !s.live && !s.closed ? html`<span class="lim" title="Orchestrate could not start this session's agent; it tries again once the tool and folder are there">${s.runtime.error}</span>` : s.unheard?.length ? html`<span class="lim" title=${DEAF(s)}>not taking your messages</span>` : s.status === "working" && s.activity ? html`<span class="act">${s.activity.text}</span>` : s.status === "blocked" && s.why ? html`<span class="why" title=${s.why}>${s.why}</span>` : html`<span>${base(s.cwd)}</span><span>·</span><span>${ago(s.updated)}</span>`}</div>
             ${s.items ? html`<div class="mini"><${Progress} counts=${s.counts} /></div>` : null}
-            <${ContextBar} c=${s.context} busy=${s.busy} />
+            ${S.settings.list_context ? html`<${ContextBar} c=${s.context} busy=${s.busy} />` : null}
           </div>
           <div class="right">${i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${s.asks ? html`<button class="badge" title="Go to what needs you" onClick=${(e) => { e.stopPropagation(); needYou(s.id); }}>${s.asks}</button>` : unread ? html`<span class="unread" />` : null}${s.live ? html`<span class="dot live" title="live" />` : null}</div>
         </div>`;
-      })}
+      })])}
+      ${S.groupAt ? html`<div class="dropline" style=${{ top: `${S.groupAt.y}px`, left: "4px" }} />` : null}
+      ${S.dropAt ? html`<div class="dropline" style=${{ top: `${S.dropAt.y}px`, left: `${S.dropAt.x}px` }} />` : null}
       ${!rows.length ? html`<div class="empty">No sessions yet.<br />Press ${K("n")} to start one, or type <code>/orchestrate</code> in any agent session.</div>` : null}
     </div>
     ${closedCount ? html`<h6 class="closedtoggle" style="margin-bottom:12px" onClick=${() => set({ closed: !S.closed })}><span class="grow">${closedCount} closed</span><span class="mshow">${S.closed ? "hide" : "show"}</span><${Hot} k=".">${S.closed ? "hide" : "show"}<//></h6>` : null}
@@ -769,15 +1011,24 @@ function MoveBox({ plan }) {
     <div class="btns"><button class="abtn primary" disabled=${busy} onClick=${go}>${busy ? "Moving…" : "Move it here"}</button><button class="abtn" disabled=${busy} onClick=${close}>Cancel</button></div></div>`;
 }
 
+// the session's name, edited in place: Enter or leaving the field saves, Esc keeps the old one
+function Title({ s }) {
+  if (S.renaming !== s.id) return html`<h2 onDblClick=${() => set({ renaming: s.id })} title=${s.named ? "Your name for it · double-click or F2 to rename" : "Double-click or F2 to rename"}>${s.title}</h2>`;
+  const save = (e) => { const t = e.currentTarget.value.trim(); if (e.currentTarget.dataset.done) return; e.currentTarget.dataset.done = 1; set({ renaming: null }); if (t && t !== s.title) act({ kind: "rename", session: s.id, title: t }, "Renamed"); };
+  const key = (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); save(e); } if (e.key === "Escape") { e.preventDefault(); e.currentTarget.dataset.done = 1; set({ renaming: null }); } };
+  return html`<input class="rename" aria-label="Session name" value=${s.title} maxLength="200" ref=${(el) => el && document.activeElement !== el && (el.focus(), el.select())} onKeyDown=${key} onBlur=${save} />`;
+}
 function SessionInfo({ s, d }) {
   const kids = childrenOf(s.id), counts = s.counts || {}, lim = limitOf(s);
-  const runtime = s.origin === "gui" ? (s.live ? (s.busy ? "running a turn" : "live, idle") : (d.runtime?.state === "failed" ? `failed (exit ${d.runtime.code})` : d.runtime?.state === "idle" ? "ready · your next message starts a turn" : "stopped")) : s.provider === "codex" ? (s.wake?.startsWith("collab") ? `joined · run by ${s.wake}: a message asks collab for a turn` : s.wake === "daemon" ? "joined · a message wakes the thread through Codex's daemon" : s.live ? "joined · Codex running (messages arrive at its next turn)" : "joined · driven by codex exec (messages wait for its next turn)") : (s.live ? "joined · reachable" : "joined · offline (messages wait in its inbox)");
+  const runtime = s.origin === "gui" ? (s.live ? (s.busy ? "running a turn" : "live, idle") : (d.runtime?.state === "failed" ? d.runtime.error ? `${d.runtime.error} · tries again once it is found` : `failed (exit ${d.runtime.code})` : d.runtime?.state === "idle" ? "ready · your next message starts a turn" : "stopped")) : s.provider === "codex" ? (s.wake?.startsWith("collab") ? `joined · run by ${s.wake}: a message asks collab for a turn` : s.wake === "daemon" ? "joined · a message wakes the thread through Codex's daemon" : s.live ? "joined · Codex running (messages arrive at its next turn)" : "joined · driven by codex exec (messages wait for its next turn)") : (s.live ? "joined · reachable" : "joined · offline (messages wait in its inbox)");
   return html`<div class="sinfo">
     <div class="actions">
       ${s.origin === "gui" && s.live ? html`<button class="abtn" onClick=${() => act({ kind: "stop" }, "Stopping…")}>${K("x")} Stop</button>` : null}
       ${s.agent ? html`<button class="abtn ${newer(s) ? "primary" : ""}" title=${newer(s) ? `Restart on its conversation into ${provName(s.provider)} ${s.agent.installed}` : "Start the agent again on its conversation"} onClick=${restartSession}>${K("⇧", "R")} ${newer(s) ? `Restart into ${s.agent.installed}` : "Restart"}</button>` : null}
       ${s.origin === "gui" && !s.live && !s.closed && s.runtime?.state !== "idle" ? html`<button class="abtn" onClick=${() => act({ kind: "resume" }, "Resuming…")}>${K("r")} Resume</button>` : null}
-      <button class="abtn" onClick=${() => act({ kind: s.closed ? "reopen" : "close" }, s.closed ? "Reopened" : "Closed")}>${K("⇧", "X")} ${s.closed ? "Reopen" : "Close"}</button>
+      <button class="abtn" onClick=${() => closeOrReopen(s)}>${K("⇧", "X")} ${s.closed ? "Reopen" : "Close"}</button>
+      <button class="abtn" title="Give the session a name of your own; an agent's later title no longer replaces it" onClick=${() => set({ renaming: s.id })}>${K("F2")} Rename</button>
+      <button class="abtn" title="Put the session in one of your groups in the list; agents never see groups" onClick=${() => set({ overlay: { kind: "group" } })}>${K("m")} ${groupName(s) ? `Group · ${groupName(s)}` : "Group"}</button>
       ${movable(s) ? html`<button class="abtn" title="End its terminal agent and continue the same conversation here, so restart, model and effort work on it" onClick=${() => planMove(s)}>Move into orchestrate</button>` : null}
     </div>
     ${S.moving?.id === s.id && movable(s) ? html`<${MoveBox} plan=${S.moving.plan} />` : null}
@@ -790,14 +1041,14 @@ function SessionInfo({ s, d }) {
       ${s.provider_session ? html`<button class="m sidcopy" title=${`${provName(s.provider)}'s own session id${s.provider === "claude-code" ? ` (claude --resume ${s.provider_session})` : ""}: click to copy`} onClick=${() => copyText(s.provider_session)}>${provName(s.provider)} <code>${s.provider_session}</code></button>` : null}
       ${d.runtime?.cost ? html`<span class="m">$${d.runtime.cost.toFixed(2)}</span>` : null}
     </div>
-    <${ContextBar} c=${s.context} busy=${s.busy} big />
+    ${S.settings.panel_context ? html`<${ContextBar} c=${s.context} busy=${s.busy} big />` : null}
     <${SessionUsage} s=${s} />
-    ${s.origin === "gui" && s.provider === "claude-code" && !s.closed && s.context ? html`<div class="btns ctxbtns"><button class="abtn" disabled=${s.busy} title=${s.busy ? "A turn is running; compact once it ends" : "Run Claude Code's /compact now: the conversation is summarized and continues from the summary"} onClick=${() => act({ kind: "compact" }, "Compacting…")}>Compact now</button></div>` : null}
+    ${S.settings.panel_context && s.origin === "gui" && s.provider === "claude-code" && !s.closed && s.context ? html`<div class="btns ctxbtns"><button class="abtn" disabled=${s.busy} title=${s.busy ? "A turn is running; compact once it ends" : "Run Claude Code's /compact now: the conversation is summarized and continues from the summary"} onClick=${() => act({ kind: "compact" }, "Compacting…")}>Compact now</button></div>` : null}
     ${s.origin === "gui" && S.meta.providers?.[s.provider] ? html`<${Tuning} s=${s} /><${Permissions} s=${s} />` : null}
     ${s.unheard?.length ? html`<div class="limitline">${G.clock}<div>${DEAF(s)} A turn it may still run stops.<div class="btns resetbtn"><button class="abtn primary" onClick=${restartSession}>Restart and resend</button></div></div></div>`
       : s.switching?.startsWith("restarting") ? html`<div class="permask"><div>Restarts on its conversation once its current turn ends${s.switching === "restarting at prompt" ? ", or at its next permission prompt" : ""}.</div></div>` : null}
     ${lim?.released ? html`<div class="limitline">${G.clock}<div>Usage reset at ${lim.released}. ${s.origin === "gui" ? "The turn the limit stopped can carry on." : "Send a message to continue."}${s.origin === "gui" && !s.busy ? html`<div class="btns resetbtn"><button class="abtn primary" onClick=${() => act({ kind: "resume" }, "Continuing…")}>Continue</button></div>` : null}</div></div>`
-      : lim ? html`<div class="limitline">${G.clock}<div>Stopped by the usage limit at ${lim.hit}. ${lim.wait ? (s.pending ? `${s.pending} message${s.pending === 1 ? " waits" : "s wait"} and go${s.pending === 1 ? "es" : ""} out at ${lim.go}, after it resets.` : `Messages you send wait and go out at ${lim.go}, after it resets.`) : lim.released ? `Your usage was reset at ${lim.released}; send a message to continue.` : lim.at ? `The limit reset at ${lim.at}; send a message to continue.` : "The notice names no reset time, so messages go out right away."}<div class="notice">${lim.title}</div>${lim.wait && s.provider === "codex" ? html`<${CodexReset} key=${s.id} />` : lim.wait ? html`<div class="btns resetbtn"><button class="abtn" title=${`For when your ${provName(s.provider)} usage is back before this reset (you reset it, or bought more): every session this limit stopped carries on, and held messages go out`} onClick=${() => act({ kind: "lifted" }, "Usage marked as reset; stopped sessions carry on")}>Usage is back · continue</button></div>` : null}</div></div>` : null}
+      : lim ? html`<div class="limitline">${G.clock}<div>Stopped by the usage limit at ${lim.hit}. ${lim.wait ? (s.pending ? `${s.pending} message${s.pending === 1 ? " waits" : "s wait"} and go${s.pending === 1 ? "es" : ""} out at ${lim.go}, after it resets${sooner(s)}.` : `Messages you send wait and go out at ${lim.go}, after it resets${sooner(s)}.`) : lim.released ? `Your usage was reset at ${lim.released}; send a message to continue.` : lim.at ? `The limit reset at ${lim.at}; send a message to continue.` : "The notice names no reset time, so messages go out right away."}<div class="notice">${lim.title}</div>${lim.wait && s.provider === "codex" ? html`<${CodexReset} key=${s.id} />` : lim.wait ? html`<div class="btns resetbtn"><${Lift} s=${s} cls="abtn" label=${s.pending ? "Usage is back · send now" : "Usage is back · continue"} /></div>` : null}</div></div>` : null}
     <div class="activity">${s.status === "working" || s.busy ? html`<${SI} s="working" sm />` : null}${s.activity && !["done", "closed"].includes(s.status) ? html`<span class="txt" key=${s.activity.at}>${s.activity.text}</span><span style="color:var(--faint)">· ${ago(s.activity.at)}</span>` : html`<span style="color:var(--faint)">${s.items ? `${counts.done || 0} of ${s.items} done` : "No items yet"}</span>`}</div>
     ${s.items ? html`<div style="margin-top:10px"><${Progress} counts=${counts} big /></div>` : null}
     ${kids.length ? html`<div class="children">${kids.map((k) => html`<button class="chip" onClick=${() => go(k.id)}><${SI} s=${k.status} sm /><span class="ell">${k.title}</span></button>`)}</div>` : null}
@@ -825,21 +1076,42 @@ function nextAsk(a, d) {
 // here: the row whose results the pane already shows under the card, so the card leaves them out
 function Question({ a, d, here }) {
   const focus = S.askFocus === a.id, pick = S.askPick[a.id] || [], target = a.target && d.items[a.target];
-  const note = useRef(), ev = evidence(d, a).filter((x) => x.target !== here), pics = ev.filter(isPic), docs = ev.filter((r) => !isPic(r)), r = repliedSince(d, a), many = openAsks(d).length > 1;
+  const note = useRef(), ctx = lead(d, a), ev = evidence(d, a).filter((x) => x.target !== here), pics = ev.filter(isPic), docs = ev.filter((r) => !isPic(r)), r = repliedSince(d, a), many = openAsks(d).length > 1;
   const peek = (x) => (e) => { e?.stopPropagation(); lookEvidence(a, ev, ev.indexOf(x)); }, next = NARROW.matches && nextAsk(a, d);
   return html`<div class="qcard ${a.kind} ${focus ? "focus" : ""}" data-ask=${a.id} onClick=${() => !focus && set({ askFocus: a.id })}>
-    <div class="qh"><${SI} s="input" sm />${ASK_LABEL[a.kind]} <code>${a.id}</code> · ${a.actor !== "agent" ? html`<span class="who">${a.actor}</span>` : null}${target ? html`on <b style="color:var(--dim)">${target.id} ${target.title}</b>` : "for the session"}<span style="margin-left:auto">${ago(a.at)}</span>${!focus ? html`<span class="kh">${K("a")} answer</span>` : null}
+    <div class="qh"><${SI} s="input" sm />${ASK_LABEL[a.kind]} <code>${a.id}</code> · ${a.actor !== "agent" ? html`<span class="who">${a.actor}</span>` : null}${target ? html`on <b style="color:var(--dim)">${target.id} ${target.title}</b>` : "for the session"}<span style="margin-left:auto">${a.expires ? html`<span class="qexp" title=${`Closes by itself at ${new Date(a.expires).toLocaleString()} if not done by then`}>expires ${new Date(a.expires).toLocaleString()} · </span>` : null}${ago(a.at)}</span>${!focus ? html`<span class="kh">${K("a")} answer</span>` : null}
       ${a.kind !== "permission" ? html`<button class="qx" title=${a.kind === "action" ? "No longer needed (⌫): the agent is told" : "Dismiss without answering (⌫): the agent is told"} onClick=${(e) => { e.stopPropagation(); dismiss(a); }}>×</button>` : null}</div>
     ${r ? html`<div class="qsince">You commented on ${a.target || "the session"} after this was asked (${ago(r.at)}). If that settled it, dismiss it.</div>` : null}
     <div class="qt md" dangerouslySetInnerHTML=${{ __html: refs(esc(a.text)) }} />
     ${pics.length ? html`<div class="qpics">${pics.map((x) => html`<button key=${x.id} class="qpic" title=${`${x.id} · ${x.caption || x.name}`} onClick=${peek(x)}><span class="th">${thumbOf(x, x.name)}</span><span class="cp"><b>${x.id}</b> ${x.caption || x.name}</span></button>`)}</div>` : null}
     ${docs.length ? html`<div class="rrow">${docs.map((x) => html`<${ResultChip} key=${x.id} a=${x} tag onOpen=${peek(x)} />`)}</div>` : null}
     ${a.detail ? html`<${Md} text=${a.detail} cls="qd" />` : null}
-    ${a.options.length ? html`<div class="opts">${a.options.map((o, i) => html`<button class="opt ${pick.includes(o) ? "on" : ""}" onClick=${(e) => { e.stopPropagation(); if (!a.multi) return answer(a, [o], note.current?.value || ""); S.askPick[a.id] = pick.includes(o) ? pick.filter((x) => x !== o) : [...pick, o]; paint(); }}>${focus && i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${o}</button>`)}</div>` : null}
-    ${focus || !a.options.length ? html`<div class="note"><input ref=${note} placeholder=${a.kind === "action" ? "Optional note: what you saw, why you can't" : a.options.length ? "Optional note" : "Your answer"} onKeyDown=${(e) => { if (e.key === "Enter") { e.preventDefault(); answer(a, pick, e.target.value); } if (e.key === "Escape") { e.target.blur(); set({ askFocus: null }); } }} /><button class="abtn primary" onClick=${(e) => { e.stopPropagation(); answer(a, pick, note.current?.value || ""); }}>Send ${K("↵")}</button></div>` : null}
-    ${focus ? html`<div style="margin-top:8px;color:var(--faint);font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px 14px"><${Hot} k=${a.options.length ? ["1", "…", String(Math.min(9, a.options.length))] : "Tab"}>${a.multi ? "toggle" : "choose"}<//><${Hot} k="Tab">note<//><${Hot} k="↵">send<//>${ev.some((x) => !outside(x)) ? html`<${Hot} k="Space">results<//>` : null}${many ? html`<${Hot} k="a">next question<//>` : null}${a.kind !== "permission" ? html`<${Hot} k="⌫">dismiss<//>` : null}<${Hot} k="Esc">later<//></div>` : null}
+    ${ctx.length ? html`<div class="qctx"><div class="qcl">In the thread on ${a.target || "the session"} since you last wrote there</div>${ctx.map((c) => html`<div key=${c.id} class="qcm"><div class="qch"><span dangerouslySetInnerHTML=${{ __html: refLink(d.summary.id, c.id, c.id) || c.id }} />${c.actor !== "agent" ? html`<span>${c.actor}</span>` : null}<span>${ago(c.at)}</span></div><${Md} text=${c.text} /></div>`)}</div>` : null}
+    ${a.kind === "secret" ? html`<${SecretFields} a=${a} />` : null}
+    ${a.kind !== "secret" && a.options.length ? html`<div class="opts">${a.options.map((o, i) => html`<button class="opt ${pick.includes(o) ? "on" : ""}" onClick=${(e) => { e.stopPropagation(); if (!a.multi) return answer(a, [o], note.current?.value || ""); S.askPick[a.id] = pick.includes(o) ? pick.filter((x) => x !== o) : [...pick, o]; paint(); }}>${focus && i < 9 ? html`<kbd>${i + 1}</kbd>` : null}${o}</button>`)}</div>` : null}
+    ${a.kind !== "secret" && (focus || !a.options.length) ? html`<div class="note"><input ref=${note} placeholder=${a.kind === "action" ? "Optional note: what you saw, why you can't" : a.options.length ? "Optional note" : "Your answer"} onKeyDown=${(e) => { if (e.key === "Enter") { e.preventDefault(); answer(a, pick, e.target.value); } if (e.key === "Escape") { e.target.blur(); set({ askFocus: null }); } }} /><button class="abtn primary" onClick=${(e) => { e.stopPropagation(); answer(a, pick, note.current?.value || ""); }}>Send ${K("↵")}</button></div>` : null}
+    ${focus && a.kind !== "secret" ? html`<div style="margin-top:8px;color:var(--faint);font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px 14px"><${Hot} k=${a.options.length ? ["1", "…", String(Math.min(9, a.options.length))] : "Tab"}>${a.multi ? "toggle" : "choose"}<//><${Hot} k="Tab">note<//><${Hot} k="↵">send<//>${ev.some((x) => !outside(x)) ? html`<${Hot} k="Space">results<//>` : null}${many ? html`<${Hot} k="a">next question<//>` : null}${a.kind !== "permission" ? html`<${Hot} k="⌫">dismiss<//>` : null}<${Hot} k="Esc">later<//></div>` : null}
     ${next ? html`<button class="mnext" onClick=${(e) => { e.stopPropagation(); next.run(); }}><span>${next.label}</span>${G.back}</button>` : null}
   </div>`;
+}
+
+// a credential card: its values go from this form straight into the keychain of the computer orchestrate runs on; the agent, the board
+// and the archive only ever see the names. A name that reads like a user name shows as you type it
+function SecretFields({ a }) {
+  const form = useRef(), [busy, setBusy] = useState(false), user = (n) => /user|login|account|email/i.test(n);
+  const save = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const values = Object.fromEntries(a.options.map((n) => [n, form.current.elements[n].value]));
+    if (Object.values(values).some((v) => !v)) return toast("Fill in every field", true);
+    setBusy(true);
+    try { await api.post("/api/credentials", { session: S.cur, ask: a.id, set: values }); form.current.reset(); toast("Saved in the keychain; the agent learns only that it is set"); loadDetail(S.cur); } catch (err) { fail(err); }
+    setBusy(false);
+  };
+  return html`<form class="secret" ref=${form} onSubmit=${save} onClick=${(e) => e.stopPropagation()}>
+    ${a.options.map((n) => html`<label key=${n}><code>${n}</code><input name=${n} type=${user(n) ? "text" : "password"} autocomplete=${user(n) ? "username" : "current-password"} autocapitalize="off" spellcheck="false" /></label>`)}
+    <div class="shint">${G.lock}<span>Goes straight into this computer's keychain. The agent only learns that it is set.</span></div>
+    <button class="abtn primary" disabled=${busy}>Save in keychain</button>
+  </form>`;
 }
 
 const linkLabel = (url) => {
@@ -861,9 +1133,11 @@ function ResultChip({ a, on, onOpen, tag }) {
 
 // a row's results on one line, newest first: as many as fit, the picked one always among them, +N for the rest
 const CHIP_MIN = 180, GAP = 6, MORE_W = 52;
+// one observer for every result line: an observer per row lays the whole board out again for each row it reports
+const widths = new WeakMap(), lines = new ResizeObserver((es) => es.forEach((e) => widths.get(e.target)?.(Math.round(e.contentRect.width))));
 function RowResults({ results, kids, ri, open }) {
   const box = useRef(), [w, setW] = useState(0);
-  useLayoutEffect(() => { const ro = new ResizeObserver(() => setW(box.current.clientWidth)); ro.observe(box.current); return () => ro.disconnect(); }, []);
+  useLayoutEffect(() => { const el = box.current; widths.set(el, setW); lines.observe(el); return () => lines.unobserve(el); }, []);
   const slots = (room) => Math.floor((room + GAP) / (CHIP_MIN + GAP)) - kids.length;
   const n = results.length <= slots(w) ? results.length : Math.min(results.length, Math.max(1, slots(w - MORE_W - GAP))), first = [...Array(n).keys()];
   const shown = ri < n || !results[ri] ? first : [...first.slice(0, -1), ri], more = results.length - shown.length, chips = Math.max(1, shown.length + kids.length);
@@ -874,12 +1148,10 @@ function RowResults({ results, kids, ri, open }) {
     ${more ? html`<button class="rchip more" title="${more} more: select the row, then → or Space" onClick=${(e) => { e.stopPropagation(); open(ri >= n ? n - 1 : n); }}>+${more}</button>` : null}
   </div>`;
 }
-function ItemRow({ i, depth, d, s }) {
-  const eff = d.effective[i.id], p = S.pulses[i.id], fresh = p && Date.now() - p.at < 1600, sel = S.sel[S.cur] === i.id;
-  const comments = Object.values(d.comments).filter((c) => c.target === i.id).length, results = resultsFor(d, i.id), kids = childrenOf(s.id, i.id), ri = sel ? resIdx(i.id) : -1;
-  const pick = () => { select(i.id); show("detail"); };
+// a row takes only what it shows, not the board, so Board can keep its drawing while none of that changed
+function ItemRow({ i, depth, eff, p, sel, ri, comments, results, kids, unread }) {
+  const fresh = !!p, pick = () => { select(i.id); show("detail"); };
   const open = (n) => { S.sel[S.cur] = i.id; S.res[resKey(i.id)] = n; openSelected(); };
-  const unread = d.unread.includes(i.id);
   return html`<div class="irow st-${eff} ${sel ? "sel" : ""} ${unread ? "unseen" : ""} ${fresh && p.kind === "new" ? "enter" : ""}" data-item=${i.id} style=${depth ? { marginLeft: `${depth * 22}px` } : null} onClick=${pick}>
     ${fresh ? html`<span class="flash ${p.kind === "new" ? "new" : ""}" key=${p.n} />` : null}
     <div class="ind"><${SI} s=${eff} /></div>
@@ -898,6 +1170,15 @@ function ItemRow({ i, depth, d, s }) {
   </div>`;
 }
 
+// what a row shows, and its drawing: a row draws again only when that changed, so j and k redraw two rows, not the board
+const drawn = new Map();
+function rowOf(d, sid, unseen, { i, depth }) {
+  const p = S.pulses[i.id], sel = S.sel[S.cur] === i.id, e = etaOf(i), key = `${sid}:${i.id}`;
+  const v = { i, depth, eff: d.effective[i.id], p: p && Date.now() - p.at < 1600 ? p : null, sel, ri: sel ? resIdx(i.id) : -1, comments: lookup(d).comments.get(i.id)?.length || 0, results: resultsFor(d, i.id), kids: childrenOf(sid, i.id), unread: unseen.has(i.id) };
+  const shows = JSON.stringify([i.updated, i.archived, i.archived_by, i.wake, i.suspended, i.missed, ago(i.updated), e && [e.text, e.title], v.p && [v.p.kind, v.p.n], v.results.map((a) => a.id), v.kids.map((k) => [k.id, k.title, k.status]), depth, v.eff, sel, v.ri, v.comments, v.unread, onHost()]);
+  if (drawn.get(key)?.[0] !== shows) drawn.set(key, [shows, html`<${ItemRow} key=${i.id} ...${v} />`]);
+  return drawn.get(key)[1];
+}
 function relevant(d) {
   const rows = navRows(d), eff = d.effective;
   return [...rows].reverse().find((r) => eff[r.i.id] === "input")?.i.id || [...rows].reverse().find((r) => eff[r.i.id] === "working")?.i.id || rows[rows.length - 1]?.i.id;
@@ -909,11 +1190,11 @@ function Board({ s, d }) {
   const { archived, current } = boardRows(d), asks = openAsks(d), box = useRef(), stack = useRef(), pinned = useRef(true), sel = S.sel[S.cur];
   const [away, setAway] = useState(null), total = archived.length + current.length;  // away: the row count when following stopped
   const follow = () => { const b = box.current; pinned.current = true; setAway(null); if (b) b.scrollTop = b.scrollHeight; };
-  useLayoutEffect(() => { const ro = new ResizeObserver(() => { const b = box.current; if (b && pinned.current) b.scrollTop = b.scrollHeight; }); ro.observe(stack.current); return () => ro.disconnect(); }, []);
+  useLayoutEffect(() => { const ro = new ResizeObserver(() => { const b = box.current; if (b && pinned.current) b.scrollTop = b.scrollHeight; }); ro.observe(stack.current); ro.observe(box.current); return () => ro.disconnect(); }, []);
   useLayoutEffect(() => { if (!sel) follow(); }, [sel]);
   followLatest = follow;
   let n;
-  const rowsOf = (list) => html`<div class="items">${list.map(({ i, depth }) => html`<${ItemRow} key=${i.id} i=${i} depth=${depth} d=${d} s=${s} />`)}</div>`;
+  const unseen = new Set(d.unread), rowsOf = (list) => html`<div class="items">${list.map((r) => rowOf(d, s.id, unseen, r))}</div>`;
   useLayoutEffect(() => {
     const b = box.current, r = S.restore?.cur === s.id && S.restore.scroll;
     if (!b) return;
@@ -922,7 +1203,6 @@ function Board({ s, d }) {
     setAway(pinned.current ? null : total);
     if (r) S.restore.scroll = null;
   }, [s.id]);
-  useLayoutEffect(() => { const b = box.current; if (b && pinned.current) b.scrollTop = b.scrollHeight; });
   useLayoutEffect(() => {
     const b = box.current, el = b?.querySelector(`[data-item="${sel}"]`);
     if (!el) return;
@@ -950,10 +1230,10 @@ function Board({ s, d }) {
 
 function Result({ a, target, i, on }) {
   const [text, setText] = useState(null);
-  useEffect(() => { if (a.kind === "markdown" || a.kind === "text") fetch(blobUrl(a)).then((r) => r.text()).then(setText).catch(() => setText("(unavailable)")); }, [a.hash]);
-  if (a.kind === "app") return html`<button class="res app ${on ? "focus" : ""}" title=${appTitle(a)} onClick=${() => launchApp(a)}><div class="thumb">${G.play}</div><div class="cap">${a.caption || a.name}</div></button>`;
+  useEffect(() => { if (a.kind === "markdown" || a.kind === "text") textOf(a).then(setText).catch(() => setText("(unavailable)")); }, [a.hash]);
+  if (a.kind === "app") return html`<button class="res app ${on ? "focus" : ""}" title=${appTitle(a)} onClick=${() => launchApp(a)}><div class="thumb">${G.play}${remote() ? html`<small>${onHost().trim()}</small>` : null}</div><div class="cap">${a.caption || a.name}</div></button>`;
   if (a.kind === "link") return html`<a class="res ${on ? "focus" : ""}" href=${a.url} target="_blank" rel="noopener noreferrer"><div class="thumb">${G.link}</div><div class="cap" title=${a.url}>${a.caption || a.name}</div></a>`;
-  if (a.kind === "markdown" || a.kind === "text") return html`<div class="res wide ${on ? "focus" : ""}"><div class="cap" style="display:flex;gap:6px;cursor:pointer" onClick=${() => openResult(target, i)}>${a.name}${a.caption ? html`<span class="ell" style="color:var(--faint)">· ${a.caption}</span>` : null}${text !== null ? html`<button class="copy" title="Copy its contents" onClick=${(e) => { e.stopPropagation(); copyText(readable(a, text)); }}>Copy</button>` : null}</div><div class="mdbox">${text === null ? "…" : a.kind === "markdown" ? html`<${Md} text=${text} />` : html`<pre style="margin:0;white-space:pre-wrap;font:11.5px var(--mono)">${readable(a, text)}</pre>`}</div></div>`;
+  if (a.kind === "markdown" || a.kind === "text") return html`<div class="res wide ${on ? "focus" : ""}"><div class="cap" style="display:flex;gap:6px;cursor:pointer" onClick=${() => openResult(target, i)}>${a.name}${a.caption ? html`<span class="ell" style="color:var(--faint)">· ${a.caption}</span>` : null}${text !== null && !partial(a) ? html`<button class="copy" title="Copy its contents" onClick=${(e) => { e.stopPropagation(); copyText(readable(a, text)); }}>Copy</button>` : null}</div><div class="mdbox">${text === null ? "…" : a.kind === "markdown" ? html`<${Md} text=${text} />` : isTable(a) ? html`<${Table} a=${a} text=${text} rows=${5} />` : html`<pre style="margin:0;white-space:pre-wrap;font:11.5px var(--mono)">${readable(a, text)}</pre>`}</div></div>`;
   return html`<button class="res ${on ? "focus" : ""}" onClick=${() => openResult(target, i)}><div class="thumb">${thumbOf(a, a.name)}</div><div class="cap" title=${a.name}>${a.caption || a.name}</div></button>`;
 }
 function Results({ d, target }) {
@@ -981,7 +1261,7 @@ function Thread({ d, s, target }) {
   if (!all.length) return html`<div class="empty" style="padding:16px 8px">No messages yet. ${K(target ? "c" : "⇧", ...(target ? [] : ["C"]))} to write one.</div>`;
   const list = all.slice(-(S.shown[key] || CHAT_PAGE)), hidden = all.length - list.length;
   return html`<div class="thread">${hidden ? html`<button class="earlier" onClick=${() => { holdDetail(); S.shown[key] = list.length + CHAT_PAGE; paint(); }}>Show ${Math.min(hidden, CHAT_PAGE)} earlier<span>${hidden} not shown</span></button>` : null}${list.map((c) => html`<div class="msg ${c.actor === "user" ? "user" : ""}" key=${c.id + c.at} data-c=${c.id}>
-    <div class="mh">${c.actor !== "user" ? html`<span class="avatar ${c.actor === "agent" ? "agent" : c.actor === "orchestrate" ? "sys" : "sub"}">${initials(c.actor)}</span>` : null}<span>${c.actor === "user" ? "you" : c.actor}</span><span>· ${ago(c.at)}</span>${c.actor === "user" ? deliveryNote(c, s, d) : null}</div>
+    <div class="mh">${c.actor !== "user" ? html`<span class="avatar ${c.actor === "agent" ? "agent" : c.actor === "orchestrate" ? "sys" : "sub"}">${initials(c.actor)}</span>` : null}<span>${c.actor === "user" ? "you" : c.actor}</span>${c.by ? html`<button class="from" title="Written by another session's agent; this session's agent got it like your words, and answers in that session" onClick=${() => go(c.by)}>from ${S.sessions.find((x) => x.id === c.by)?.title || c.by}</button>` : null}<span>· ${ago(c.at)}</span>${c.actor === "user" ? deliveryNote(c, s, d) : null}</div>
     <div class="bub">${c.reply_to && byId[c.reply_to] ? html`<div class="quote">${byId[c.reply_to].text}</div>` : null}${c.text ? html`<${Md} text=${c.text} />` : null}
       ${c.files?.length ? html`<div class="cimgs">${c.files.map((f, n) => html`<button key=${n} title=${f.name} onClick=${() => set({ overlay: { kind: "look", files: c.files, i: n, from: c } })}><img src=${blobUrl(f)} alt=${f.name} loading="lazy" /></button>`)}</div>` : null}</div>
   </div>`)}</div>`;
@@ -1025,7 +1305,7 @@ function Composer({ s, target, label }) {
   return html`<div class="composer ${S.drop ? "over" : ""}">
     ${pick && cands.length ? html`<div class="refpick">${cands.map((c, n) => html`<div class=${n === pick.i ? "on" : ""} onMouseDown=${(e) => { e.preventDefault(); insert(c); }}>${c.icon ? html`<${SI} s=${c.icon} sm />` : html`<span class="g">${G[c.kind === "pdf" ? "pdf" : c.kind === "link" ? "link" : "file"]}</span>`}<code>${c.id}</code><span class="ell">${c.label}</span></div>`)}<div class="hint">${K("↑", "↓")} pick · ${K("↵")} insert · ${K("Esc")}</div></div>` : null}
     <div class="target">to <span class="to" key=${key}>${label}</span><span style="margin-left:auto;display:flex;gap:10px"><${Hot} k="#">reference<//><${Hot} k="c">row<//><${Hot} k=${["⇧", "C"]}>session<//></span></div>
-    ${lim?.wait ? html`<div class="limitnote" title=${lim.title}>${G.clock}Usage limit: this goes out at ${lim.go}, after the limit resets.</div>` : null}
+    ${lim?.wait ? html`<div class="limitnote" title=${lim.title}>${G.clock}<span>Usage limit: this goes out at ${lim.go}, after the limit resets${sooner(s)}.</span><${Lift} s=${s} label=${s.pending ? "Usage is back · send now" : "Usage is back · continue"} /></div>` : null}
     ${pending.length ? html`<div class="pend">${pending.map((f, n) => html`<span class="pimg" key=${f.src}><img src=${f.src} alt=${f.name} title=${f.name} /><button title="Remove (⌫ in an empty composer)" onMouseDown=${(e) => { e.preventDefault(); unattach(key, n); }}>×</button></span>`)}</div>` : null}
     <div class="box ${focus ? "focus" : ""}">
       <button class="clip" title="Attach images: or paste them (⌘V), or drop them here" onMouseDown=${(e) => e.preventDefault()} onClick=${() => picker.current.click()}>${G.clip}</button>
@@ -1052,7 +1332,7 @@ function Detail({ s, d }) {
     return html`<aside class="detail" onDragOver=${dropOver} onDragLeave=${dropLeave} onDrop=${(e) => dropOn(e, `${s.id}:`)}>
       ${S.drop ? html`<div class="dropzone">Drop images to attach them to a message in the session chat</div>` : null}
       <div class="dscroll" onScroll=${onScroll}>
-        <div class="dhead"><div class="lbl">Session · ${s.moved ? `joined ${ago(s.created)}, moved here from its terminal ${ago(s.moved)}` : `${s.origin === "gui" ? "started here" : "joined"} · ${ago(s.created)}`}<span style="margin-left:auto"><${Hot} k=${["j", "k"]}>pick a row<//></span></div><h2>${s.title}</h2>
+        <div class="dhead"><div class="lbl">Session · ${s.moved ? `joined ${ago(s.created)}, moved here from its terminal ${ago(s.moved)}` : `${s.origin === "gui" ? "started here" : "joined"} · ${ago(s.created)}`}<span style="margin-left:auto"><${Hot} k=${["j", "k"]}>pick a row<//></span></div><${Title} s=${s} />
           <${SessionInfo} s=${s} d=${d} /></div>
         ${d.prompt ? html`<section class="dsec"><h5>Starting prompt</h5><div class="bub" style="padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--panel2)"><${Md} text=${d.prompt} /></div></section>` : null}
         ${asks.length ? html`<section class="dsec"><h5>Questions</h5><${Questions} list=${asks} d=${d} /></section>` : null}
@@ -1092,6 +1372,14 @@ function Center() {
 }
 
 // ---------------------------------------------------------------- overlays
+function LaunchSure({ a }) {
+  const close = () => set({ overlay: null }), go = () => { close(); launchApp(a, true); };
+  useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
+  return html`<${Modal} title=${a.caption || a.name} onClose=${close}>
+    <div class="mbody launch"><p>${a.run ? html`This runs in a new Terminal window${onHost()}, not on this device:` : html`This opens${onHost()}, not on this device:`}</p><pre>${a.run ? `${home(a.cwd)}\n$ ${a.run}` : home(a.path)}</pre>
+      <div class="acts"><button class="abtn" onClick=${close}>Cancel</button><button class="abtn primary" onClick=${go}>${a.run ? "Run" : "Open"}${onHost()}</button></div></div>
+  <//>`;
+}
 // a page opened from the phone's menu (or from Settings) is a sheet like the menu, with a chip back to where it came from
 const BACK = { menu: "Menu", settings: "Settings", palette: "Search" }, backTo = () => S.overlay?.from && BACK[S.overlay.from.kind];
 const BackChip = () => backTo() ? html`<button class="mback" onClick=${() => set({ overlay: S.overlay.from })}>${G.back}<span>${backTo()}</span></button>` : null;
@@ -1326,8 +1614,8 @@ function Look() {
   const step = (n) => own ? set({ overlay: { ...o, i: Math.max(0, Math.min(list.length - 1, o.i + n)) } }) : moveResult(n), row = (n) => own || move(n), pick = (n) => own ? set({ overlay: { ...o, i: n } }) : (S.res[resKey(it?.id)] = n, paint());
   const [text, setText] = useState(null), zoom = useRef(null);
   useEffect(() => { if (it && !own) markSeen([it.id]); }, [it?.id]);
-  useEffect(() => { setText(null); if (a && (a.kind === "markdown" || a.kind === "text")) fetch(blobUrl(a)).then((r) => r.text()).then(setText).catch(() => setText("(unavailable)")); }, [a?.id]);
-  const copyable = text !== null && (a?.kind === "markdown" || a?.kind === "text"), copy = () => copyText(readable(a, text));
+  useEffect(() => { setText(null); if (a && (a.kind === "markdown" || a.kind === "text")) textOf(a).then(setText).catch(() => setText("(unavailable)")); }, [a?.id]);
+  const copyable = text !== null && (a?.kind === "markdown" || a?.kind === "text") && !partial(a), copy = () => copyText(readable(a, text));
   useKeys((e) => {
     const k = e.key, z = zoom.current;
     // c copies the whole result; with text selected, ⌘C copies just that as usual, and without, all of it
@@ -1352,8 +1640,9 @@ function Look() {
         : a.kind === "pdf" ? html`<iframe src=${blobUrl(a)} title=${a.name} />`
         : a.kind === "html" ? html`<iframe class="page" src=${blobUrl(a)} title=${a.name} sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" />`
         : a.kind === "link" ? html`<div class="doc" style="height:auto"><div style="color:var(--faint);margin-bottom:6px">${linkLabel(a.url)}</div><h2 style="margin:0 0 10px">${a.caption || a.name}</h2><a href=${a.url} target="_blank" rel="noopener noreferrer" style="word-break:break-all">${a.url}</a><p style="color:var(--faint);margin-top:14px">${K("↵")} opens it in your browser.</p></div>`
-        : a.kind === "app" ? html`<div class="doc" style="height:auto"><h2 style="margin:0 0 10px">${a.caption || a.name}</h2><pre style="white-space:pre-wrap;font:12px var(--mono)">${appTitle(a)}</pre><button class="abtn primary" onClick=${() => launchApp(a)}>${a.run ? "Run" : "Open"}</button><p style="color:var(--faint);margin-top:14px">${K("↵")} ${a.run ? "runs it in a new Terminal window" : "opens it on this Mac"}.</p></div>`
+        : a.kind === "app" ? html`<div class="doc" style="height:auto"><h2 style="margin:0 0 10px">${a.caption || a.name}</h2><pre style="white-space:pre-wrap;font:12px var(--mono)">${appTitle(a)}</pre><button class="abtn primary" onClick=${() => launchApp(a)}>${a.run ? "Run" : "Open"}</button><p style="color:var(--faint);margin-top:14px">${K("↵")} ${a.run ? `runs it in a new Terminal window${onHost()}` : `opens it${onHost() || " on this Mac"}`}.</p></div>`
         : a.kind === "markdown" ? html`<div class="doc">${text === null ? "…" : html`<${Md} text=${text} />`}</div>`
+        : a.kind === "text" && isTable(a) ? html`<div class="doc wide">${text === null ? "…" : html`<${Table} a=${a} text=${text} />`}<p class="dl"><a href=${blobUrl(a)} download=${a.name}>Download ${a.name}</a></p></div>`
         : a.kind === "text" ? html`<div class="doc"><pre style="white-space:pre-wrap;font:12px var(--mono)">${readable(a, text)}</pre></div>`
         : html`<div class="doc" style="height:auto"><h2 style="margin:0 0 10px">${a.name}</h2><a href=${blobUrl(a)} download=${a.name}>Download</a></div>`}
     </div>
@@ -1366,13 +1655,16 @@ function Overlay() {
   if (!o) return null;
   if (o.kind === "new") return html`<${NewSession} nest=${o.nest || []} />`;
   if (o.kind === "palette") return NARROW.matches ? html`<${Search} />` : html`<${Palette} />`;
+  if (o.kind === "launch") return html`<${LaunchSure} a=${o.a} />`;
   if (o.kind === "help") return html`<${Help} />`;
   if (o.kind === "status") return html`<${StatusPicker} item=${o.item} />`;
   if (o.kind === "look") return html`<${Look} />`;
   if (o.kind === "convos") return html`<${ConvosSheet} />`;
   if (o.kind === "usage") return html`<${UsageSheet} />`;
-  if (o.kind === "phone") return html`<${Phone} />`;
   if (o.kind === "settings") return html`<${Settings} />`;
+  if (o.kind === "group") return html`<${GroupPicker} />`;
+  if (o.kind === "phone") return html`<${Phone} />`;
+  if (o.kind === "credentials") return html`<${Credentials} />`;
   if (o.kind === "menu") return html`<${Menu} />`;
   return null;
 }
@@ -1380,13 +1672,14 @@ function Overlay() {
 // ---------------------------------------------------------------- usage limits (top bar, u)
 // how full each of the account's limits is, as Anthropic reports it, split by an estimate between the Claude Code sessions on
 // this computer (weighted at API price ratios); what is left of a limit's fill was used elsewhere or by sessions too small to name
-const scopeName = (x) => typeof x === "string" ? x : x?.display_name || x?.name || x?.model || "";
+// a per-model limit names its model as {model: {id, display_name}, surface}
+const scopeName = (x) => typeof x === "string" ? x : x?.model ? x.model.display_name || x.model.id || "" : x?.display_name || x?.name || "";
 const limitName = (l) => ({ session: "5h", weekly_all: "Week" })[l.kind] || (l.kind === "weekly_scoped" ? `Week · ${scopeName(l.scope)}` : l.kind.replace(/_/g, " "));
 const pct = (n) => `${n < 10 ? n.toFixed(1) : Math.round(n)}%`;
 const spender = (x) => { const s = S.sessions.find((s) => s.provider_session === x.session); return { s, name: s ? s.title : `${base(x.cwd) || x.session.slice(0, 8)} · not in orchestrate` }; };
 function UsageChip() {
   const u = S.usage;
-  if (!u?.limits.length) return null;
+  if (!S.settings.usage || !u?.limits.length) return null;
   return html`<button class="uchip" title="Usage limits and each session's share (u)" onClick=${() => set({ overlay: { kind: "usage" } })}>${u.limits.map((l, i) => html`<span class="ul ${i ? "wide" : ""}"><b>${limitName(l)}</b><span class="ubar"><span class=${l.percent >= 85 ? "near" : ""} style=${{ width: `${Math.min(100, l.percent)}%` }} /></span>${Math.round(l.percent)}%</span>`)}${K("u")}</button>`;
 }
 // on a phone the 5-hour limit shows as a small ring instead of the bars
@@ -1397,14 +1690,14 @@ function UsageRing() {
   return html`<button class="uring ${p >= 85 ? "near" : p >= 60 ? "warm" : ""}" title=${`${limitName(l)} limit ${Math.round(l.percent)}% used`} onClick=${() => set({ overlay: { kind: "usage" } })}><svg viewBox="0 0 28 28"><circle cx="14" cy="14" r="10.5" /><circle class="fill" cx="14" cy="14" r="10.5" stroke-dasharray=${`${p * 0.66} 66`} transform="rotate(-90 14 14)" /><text x="14" y="17.3" text-anchor="middle">${Math.round(l.percent)}</text></svg></button>`;
 }
 function SessionUsage({ s }) {
-  const rows = (S.usage?.limits || []).map((l) => [l, l.sessions.find((x) => x.session === s.provider_session)]).filter(([, x]) => x);
+  const rows = (S.settings.usage && S.settings.usage_share && S.usage?.limits || []).map((l) => [l, l.sessions.find((x) => x.session === s.provider_session)]).filter(([, x]) => x);
   if (!rows.length) return null;
   return html`<button class="susage" title="Estimated from this session's requests; u shows every session" onClick=${() => set({ overlay: { kind: "usage" } })}>Usage: ${rows.map(([l, x]) => `${limitName(l)} ≈ ${pct(x.points)} of the limit`).join(" · ")}</button>`;
 }
 function UsageSheet() {
   useKeys((e) => { if (e.key === "Escape" || e.key === "u") { e.preventDefault(); set({ overlay: null }); return true; } return false; });
-  const u = S.usage, me = cur()?.provider_session, close = () => set({ overlay: null });
-  const foot = html`<span class="grow">Anthropic reports only how full each limit is. The split is an estimate: each session's requests weighted at API price ratios. Use on claude.ai or other computers is in the total but in no session.</span>`;
+  const u = S.usage, me = cur()?.provider_session, close = () => set({ overlay: null }), share = S.settings.usage_share;
+  const foot = html`<span class="grow">${share ? "Anthropic reports only how full each limit is. The split is an estimate: each session's requests weighted at API price ratios. Use on claude.ai or other computers is in the total but in no session." : "As Anthropic reports it for your account. Settings (,) can add each session's estimated share."}</span>`;
   return html`<${Modal} title="Usage" wide onClose=${close} footer=${foot}><div class="mbody">
     ${!u ? html`<div class="empty">Checking…</div>` : !u.limits.length ? html`<div class="empty">${u.error || "No usage limits reported yet."}</div>` : null}
     ${u?.limits.map((l) => {
@@ -1412,15 +1705,57 @@ function UsageSheet() {
       const seg = (x) => { const { s, name } = spender(x); return html`<span class="seg ${x.session === me ? "me" : s ? "orch" : ""}" style=${{ width: `${x.points}%` }} title=${`${name}: ≈ ${pct(x.points)} of the limit (${Math.round(x.share * 100)}% of this computer's use)`} onClick=${() => s && (close(), go(s.id))} />`; };
       return html`<div class="ulimit">
         <div class="uhead"><b>${limitName(l)}</b><span>${pct(l.percent)} used</span><span class="grow" />${l.resets ? html`<span>resets ${clock(new Date(l.resets))}</span>` : null}</div>
-        <div class="useg">${big.map(seg)}${rest ? html`<span class="seg" style=${{ width: `${rest}%` }} title=${`${small.length} more sessions: ≈ ${pct(rest)}`} />` : null}</div>
+        ${share ? html`<div class="useg">${big.map(seg)}${rest ? html`<span class="seg" style=${{ width: `${rest}%` }} title=${`${small.length} more sessions: ≈ ${pct(rest)}`} />` : null}</div>
         <div class="ulist">${l.sessions.slice(0, 8).map((x) => { const { s, name } = spender(x); return html`<div class="urow ${x.session === me ? "me" : ""} ${s ? "link" : ""}" onClick=${() => s && (close(), go(s.id))}><span class="ell">${name}</span><span class="n">≈ ${pct(x.points)}</span><span class="sh">${Math.round(x.share * 100)}%</span></div>`; })}
-          ${l.sessions.length > 8 ? html`<div class="urow more">+ ${l.sessions.length - 8} more sessions</div>` : !l.sessions.length ? html`<div class="urow more">No Claude Code requests on this computer in this window.</div>` : null}</div>
+          ${l.sessions.length > 8 ? html`<div class="urow more">+ ${l.sessions.length - 8} more sessions</div>` : !l.sessions.length ? html`<div class="urow more">No Claude Code requests on this computer in this window.</div>` : null}</div>` : null}
       </div>`;
     })}
     ${u?.error && u.limits.length ? html`<div class="urow more">Last update failed: ${u.error}</div>` : u?.updated && u.limits.length ? html`<div class="urow more">Updated ${clock(new Date(u.updated * 1000))}</div>` : null}
   </div><//>`;
 }
 
+// ---------------------------------------------------------------- groups (m): the open session's group, only for you
+function GroupPicker() {
+  const s = cur(), now = s ? groupOf(s) : "", list = S.groups.groups, close = () => set({ overlay: null }), input = useRef();
+  const pick = (g) => { close(); if (g !== now) moveToGroup(s, g); };
+  const create = (e) => { e.preventDefault(); const name = input.current.value.trim().replace(/\s+/g, " "); if (name) { close(); moveToGroup(s, null, name); } };
+  useKeys((e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); return true; }
+    if (e.target.matches("input")) return false;
+    if (/^[0-9]$/.test(e.key) && (e.key === "0" || list[+e.key - 1])) { e.preventDefault(); pick(e.key === "0" ? "" : list[+e.key - 1].id); return true; }
+    if (e.key === "n") { e.preventDefault(); input.current?.focus(); return true; }
+    if (e.key === "m") { e.preventDefault(); close(); return true; }
+    return true;
+  });
+  useEffect(() => { if (!list.length) input.current?.focus(); }, []);
+  if (!s) return null;
+  const top = topOf(s), mark = (on) => on ? html`<small>now</small>` : null;
+  return html`<${Modal} title=${top.id === s.id ? `Group for “${s.title}”` : `Group for “${top.title}” and its sessions`} onClose=${close} footer=${html`<span class="grow">Groups are only for you: agents never see them, and a group sends nothing between its sessions.</span>`}><div class="mbody groups">
+    ${list.map((g, n) => html`<button class="gpick ${g.id === now ? "on" : ""}" key=${g.id} onClick=${() => pick(g.id)}><span class="grow">${g.name}</span>${mark(g.id === now)}${n < 9 ? html`<kbd>${n + 1}</kbd>` : null}</button>`)}
+    <button class="gpick ${now ? "" : "on"}" onClick=${() => pick("")}><span class="grow">No group</span>${mark(!now)}<kbd>0</kbd></button>
+    <form class="gnew" onSubmit=${create}><input ref=${input} aria-label="New group" placeholder="New group: name it, then ↵" maxLength="60" />${K("n")}</form>
+  </div><//>`;
+}
+
+// ---------------------------------------------------------------- settings (,): what the board shows, kept on this computer, so every device shows the same
+const SETTING_ROWS = [
+  ["Context", [
+    ["list_context", "Context bar in the session list", "How full each session's context window is, under its name"],
+    ["panel_context", "Context bar in the session panel", "Tokens in context and the window's size, with Compact now for Claude Code sessions started here"],
+    ["compact_mark", "Auto-compact mark", "A tick where the agent compacts its conversation by itself, and how far away that is"],
+    ["idle_mark", "Idle compaction mark", "A dotted tick from where Claude Code compacts a conversation left idle for about an hour"],
+  ]],
+  ["Usage", [
+    ["usage", "Usage limits in the top bar", "How full your 5-hour and weekly limits are: asked of Anthropic once a minute with Claude Code's sign-in on this computer"],
+    ["usage_share", "Each session's estimated share", "Splits every limit between this computer's Claude Code sessions by their requests, weighted at API prices"],
+  ]],
+];
+const applies = (k) => k === "usage_share" ? S.settings.usage : /_mark$/.test(k) ? S.settings.list_context || S.settings.panel_context : true;
+async function setting(k, v) {
+  const was = S.settings;
+  set({ settings: { ...was, [k]: v } });
+  try { set({ settings: await api.post("/api/settings", { [k]: v }) }); } catch (e) { set({ settings: was }); fail(e); }
+}
 // ---------------------------------------------------------------- Convos on this computer (bottom right, i)
 // is the archive current, is capture running, the relay, the disk: read-only, from /api/convos
 const loadConvos = (fresh) => api.get(`/api/convos${fresh ? "?fresh=1" : ""}`).then((c) => set({ convos: c })).catch(() => {});
@@ -1506,7 +1841,7 @@ function NetSwitch() {
 }
 // what connects: this computer's tabs, and every paired device with where it was last seen; each can be disconnected, or all
 function Devices({ n }) {
-  const list = n.devices || [], rel = (s) => s === "now" ? "just now" : `${s} ago`;
+  const list = n.devices || [];
   return html`<section class="devices"><h5>Connected devices<span class="grow" />${list.length ? html`<button class="abtn danger" onClick=${() => setLan({ disconnect: "all" })}>Disconnect all</button>` : null}</h5>
     <div class="dev local"><span class="dot ${n.tabs ? "live" : ""}" /><div><b>This computer</b><small>${n.tabs} open ${n.tabs === 1 ? "tab" : "tabs"} · always allowed</small></div></div>
     ${list.map((d) => html`<div class="dev" key=${d.id}><span class="dot ${d.live ? "live" : ""}" title=${d.live ? "Connected now" : "Not connected now"} />
@@ -1515,13 +1850,64 @@ function Devices({ n }) {
     ${!list.length ? html`<p class="none">No device paired yet.</p>` : null}
   </section>`;
 }
+// the credentials orchestrate saved in this computer's keychain: names, who set them and when, never a value. Saving a name again replaces it
+function Credentials() {
+  const [c, setC] = useState(null), form = useRef(), close = () => set({ overlay: null }), load = () => api.get("/api/credentials").then(setC).catch(fail);
+  useEffect(() => { load(); }, []);
+  useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
+  const run = (body, msg) => api.post("/api/credentials", body).then(() => { toast(msg); load(); }, fail);
+  const add = (e) => { e.preventDefault(); const f = form.current.elements, name = f.name.value.trim(); run({ set: { [name]: f.value.value } }, `Saved ${name} in the keychain`).then(() => form.current.reset()); };
+  return html`<${Modal} title="Credentials and logins" wide onClose=${close} footer=${html`<span class="grow">Values live only in the login keychain. Agents and the board see names; a tool reads a value at the moment of use.</span>`}>
+    <div class="mbody">
+      <p class="cnote">Tools read each one with <code>security find-generic-password -a ${c?.account || "$USER"} -s NAME -w</code>. Agents ask for missing ones with a credential card.</p>
+      <section class="devices"><h5>Saved by orchestrate</h5>
+        ${(c?.items || []).map((i) => html`<div class="dev" key=${i.name}><span class="dot ${i.present ? "live" : ""}" title=${i.present ? "In the keychain" : "Missing from the keychain"} />
+          <div><b><code>${i.name}</code></b><small>${i.present ? `set ${rel(ago(i.set))} by ${i.by}` : "missing from the keychain"}${i.ask ? ` · ${i.session}:${i.ask}` : ""}</small></div>
+          <button class="abtn danger" title="Deletes it from the keychain" onClick=${() => run({ delete: i.name }, `Deleted ${i.name} from the keychain`)}>Delete</button></div>`)}
+        ${c && !c.items.length ? html`<p class="none">None yet.</p>` : null}
+      </section>
+      <form class="secret add" ref=${form} onSubmit=${add}><label><span>Name</span><input name="name" placeholder="letterxpress-api-key" autocapitalize="off" spellcheck="false" /></label><label><span>Value</span><input name="value" type="password" autocomplete="current-password" /></label><button class="abtn primary">Save in keychain</button></form>
+      <${Logins} />
+    </div>
+  <//>`;
+}
+// logins that need a browser: the CLI runs on the computer and this relays its link and code, so any device can finish one
+function Logins() {
+  const [l, setL] = useState(null), was = useRef(new Set());
+  const load = (status) => api.get(`/api/logins${status ? "?status=1" : ""}`).then((n) => setL((o) => status || !o ? n : { ...n, items: n.items.map((x, k) => ({ ...x, status: o.items[k].status })) })).catch(fail);
+  const run = (body) => api.post("/api/logins", body).then(() => load(false), fail);
+  useEffect(() => { load(true); }, []);
+  const waiting = new Set((l?.items || []).filter((x) => x.flow?.state === "waiting").map((x) => x.id)), key = [...waiting].join();
+  useEffect(() => { if (!waiting.size) return; const t = setInterval(() => load(false), 1500); return () => clearInterval(t); }, [key]);
+  useEffect(() => {
+    const ended = (l?.items || []).filter((x) => was.current.has(x.id) && !waiting.has(x.id));
+    ended.forEach((x) => x.flow?.state === "done" ? toast(`${x.name}: logged in`) : x.flow?.state === "failed" ? toast(`${x.name}: the login did not finish`, true) : null);
+    if (ended.length) load(true);
+    was.current = waiting;
+  }, [key]);
+  const link = (u) => { const x = new URL(u); return x.host + (x.pathname.length > 22 ? x.pathname.slice(0, 22) + "…" : x.pathname); };
+  const paste = (e, id) => { e.preventDefault(); const v = e.currentTarget.elements.code.value.trim(); if (v) run({ code: id, value: v }).then(() => toast("Sent; waiting for the CLI")); };
+  return html`<section class="devices logins"><h5>Logins on ${l?.host || "this computer"}</h5>
+    ${(l?.items || []).map(({ id, name, status, flow }) => html`<div key=${id}>
+      <div class="dev"><span class="dot ${status?.ok ? "live" : ""}" /><div><b>${name}</b><small>${status ? status.text : "Checking…"}</small></div>
+        ${flow?.state === "waiting" ? html`<button class="abtn" onClick=${() => run({ cancel: id })}>Cancel</button>` : html`<button class="abtn" onClick=${() => run({ start: id })}>${status?.ok ? "Log in again" : "Log in"}</button>`}</div>
+      ${flow?.state === "waiting" ? html`<ol class="flow">
+          <li>${flow.url ? html`Open <a href=${flow.url} target="_blank" rel="noopener noreferrer">${link(flow.url)}</a> <button class="abtn" onClick=${() => copyText(flow.url)}>Copy link</button>` : "Starting…"}</li>
+          ${flow.code ? html`<li>Enter <code class="otc">${flow.code}</code> <button class="abtn" onClick=${() => copyText(flow.code)}>Copy</button></li>` : null}
+          ${flow.paste && flow.url ? html`<li><form class="secret" onSubmit=${(e) => paste(e, id)}><label><span>Sign in, then paste the code the page shows</span><input name="code" autocomplete="off" autocapitalize="off" spellcheck="false" /></label><button class="abtn primary">Send</button></form></li>` : null}
+        </ol>`
+      : flow?.state === "failed" ? html`<p class="err">${flow.said.join(" ") || "The login ended without finishing."}</p>`
+      : flow?.state === "expired" ? html`<p class="none">The code expired after 15 minutes. Log in again for a new one.</p>` : null}
+    </div>`)}
+  </section>`;
+}
 function Phone() {
   const n = S.net, [qr, setQr] = useState(null), close = () => set({ overlay: null });
   useEffect(() => { setQr(null); if (n?.url) import("/vendor/qrcode.js").then(({ default: make }) => { const q = make(0, "M"); q.addData(n.url); q.make(); setQr(q); }).catch(fail); }, [n?.url]);
   useEffect(() => { const t = setInterval(loadNet, 3000); return () => clearInterval(t); }, []);
   useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
   const m = qr?.getModuleCount() || 0, dark = qr ? [...Array(m * m).keys()].filter((k) => qr.isDark(Math.floor(k / m), k % m)).map((k) => `M${k % m + 4} ${Math.floor(k / m) + 4}h1v1h-1z`).join("") : "";
-  return html`<${Modal} title="Phones and tablets" wide onClose=${close} footer=${html`<span class="grow">HTTPS with a certificate this computer made itself: the connection is encrypted, and the fingerprint proves it is this computer. Anyone with the link can pair, so switch back to Localhost when you don't need it.</span>`}>
+  return html`<${Modal} title="Phones and tablets" wide onClose=${close} footer=${html`<span class="grow">HTTPS with a certificate this computer made itself: the connection is encrypted, and the fingerprint proves it is this computer. A link pairs one device, within 15 minutes; then this code changes. Switch back to Localhost when you don't need the LAN.</span>`}>
     <div class="mbody phone">
       <div class="netrow"><${NetSwitch} /></div>
       ${!n?.lan ? html`<p>Switch to <b>LAN</b> to open Orchestrate from a phone or tablet on the same Wi-Fi.</p>`
@@ -1532,7 +1918,7 @@ function Phone() {
               <li>Connect the phone to the same Wi-Fi as this computer.</li>
               <li>Scan the code with its camera.</li>
               <li>The browser warns that the certificate is not trusted, because this computer made it. Check that its SHA-256 fingerprint starts with <code class="fp">${n.fingerprint?.slice(0, 23)}</code>, then continue (Chrome: <i>Advanced → Proceed</i>; Safari: <i>Show Details → visit this website</i>).</li>
-              <li>The phone is now paired and listed below. Bookmark the page or add it to the home screen.</li>
+              <li>The phone is now paired and listed below, and the code here changes for the next device. Bookmark the page or add it to the home screen.</li>
             </ol>
           </div>
           <div class="linkrow"><code>${n.url.replace(/t=.*/, "t=…")}</code><button class="abtn" onClick=${() => copyText(n.url)}>Copy link</button><button class="abtn" title="The old QR code no longer pairs a device; devices already paired stay connected" onClick=${() => setLan({ rotate: true })}>New link</button></div>
@@ -1605,7 +1991,7 @@ function Settings() {
   const close = () => set({ overlay: null }), n = S.net, lan = n?.client === "lan", [busy, setBusy] = useState(false), flip = () => { setBusy(true); setPush(!S.push).finally(() => setBusy(false)); };
   const theme = document.documentElement.dataset.theme || "auto", certBad = lan && S.swOk === false, rel = (t) => t ? `${ago(t)} ago` : "", steps = setupSteps();
   const [certOpen, setCertOpen] = useState(false), optional = lan && IOS && S.swOk;  // an iPhone may skip the CA: the row offers it
-  useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
+  useKeys((e) => { if (e.key === "Escape" || e.key === ",") { e.preventDefault(); close(); return true; } return false; });
   return html`<${Modal} title="Settings" onClose=${close}><div class="mbody settings">
     <h5>Notifications</h5>
     <div class="list">${PUSH && !steps.length ? html`
@@ -1620,6 +2006,9 @@ function Settings() {
       ${certBad ? html`<small>The certificate can vouch only for home-network addresses, never for a website. Fingerprint: <code class="fp">${n?.ca}</code></small>` : null}</span></div></div>` : null}
     <h5>Appearance</h5>
     <div class="list"><${Li} icon="moon" label="Theme" right=${html`<span class="seg">${["auto", "light", "dark"].map((t) => html`<button class=${theme === t ? "on" : ""} onClick=${() => setTheme(t)}>${t[0].toUpperCase() + t.slice(1)}</button>`)}</span>`} /></div>
+    ${SETTING_ROWS.map(([group, rows]) => html`<h5>${group}</h5><div class="list">${rows.map(([k, label, note]) => html`<${Li} key=${k} label=${label} sub=${note} cls=${applies(k) ? "" : "off"}
+      right=${html`<button class="switch" role="switch" aria-checked=${S.settings[k] ? "true" : "false"} aria-label=${label} disabled=${!applies(k)} onClick=${() => setting(k, !S.settings[k])}><span /></button>`} />`)}</div>`)}
+    <p class="hint">Context and usage settings are kept on this computer, so every device shows the board the same; notifications and theme are each device's own.</p>
     <h5>Connection</h5>
     <div class="list">${lan ? html`
       <${Li} icon="lock" label="Home network · encrypted" sub=${`${n.ip}:${n.port} · ${S.conn ? "live" : "reconnecting…"}`} right=${html`<span class="dot ${S.conn ? "on" : ""}" />`} />
@@ -1656,7 +2045,7 @@ function Search() {
     [board && html`This session · <b>${s.title}</b>`, board ? sessionActions(s) : []],
     ["Orchestrate", [{ icon: "plus", label: "New session", run: run(newSession) }, { icon: "eye", label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: run(() => set({ closed: !S.closed })) },
       { icon: "db", label: "Convos archive", right: G.chev, run: deeper("convos") }, { icon: "gauge", label: "Usage", sub: "5h and week limits, each session's share", right: G.chev, run: deeper("usage") },
-      { icon: "gear", label: "Settings", sub: "Notifications, theme, connection", right: G.chev, run: deeper("settings") }]]].map(([h, rows]) => [h, rows.filter((x) => !q || x.label.toLowerCase().includes(q.toLowerCase()))]).filter(([, rows]) => rows.length);
+      { icon: "gear", label: "Settings", sub: "Notifications, theme, context bars, usage", right: G.chev, run: deeper("settings") }]]].map(([h, rows]) => [h, rows.filter((x) => !q || x.label.toLowerCase().includes(q.toLowerCase()))]).filter(([, rows]) => rows.length);
   useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); set({ overlay: null }); return true; } if (e.key === "Enter" && groups.length) { e.preventDefault(); groups[0][1][0].run(); return true; } return false; });
   return html`<${Modal} title="Search" onClose=${() => set({ overlay: null })}>
     <label class="msearch on">${G.search}<input ref=${field} type="search" enterkeyhint="go" placeholder="Sessions and actions" value=${q} onInput=${(e) => setQ(e.target.value)} />${q ? html`<button class="clr" aria-label="Clear" onClick=${(e) => { e.preventDefault(); setQ(""); field.current.focus(); }}>×</button>` : null}</label>
@@ -1731,6 +2120,9 @@ function App() {
   addEventListener("keydown", onKey);
   try {
     [S.meta] = await Promise.all([api.get("/api/meta"), loadSessions()]);
+    S.order = S.meta.order || [];
+    S.settings = S.meta.settings;
+    S.groups = S.meta.groups;
     S.sessions.forEach((s) => { S.prev[s.id] = s.status; });
     const r = restored();
     if (r) Object.assign(S, { sel: r.sel || {}, res: r.res || {}, closed: r.closed, drafts: r.drafts || {}, shown: r.shown || {}, restore: r });
@@ -1748,6 +2140,6 @@ function App() {
     if (r) setTimeout(() => toast("Orchestrate updated"), 400);
   } catch (e) { fail(e); }
   loadConvos();
-  api.get("/api/usage").then((u) => set({ usage: u })).catch(() => {});
+  if (S.settings.usage) api.get("/api/usage").then((u) => set({ usage: u })).catch(() => {});
   setInterval(() => { paint(); loadConvos(); loadNet(); }, 30000);
 })();
