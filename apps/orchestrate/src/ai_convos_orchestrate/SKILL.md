@@ -92,6 +92,10 @@ Commands end with a **Board check** when something needs tidying: a lapsed ETA, 
 reached you, or finished rows you may archive. Act on it before you go on; it disappears once
 the board is in order.
 
+Give each independent piece of work its own top-level row, and nest rows (`-p`) only for the
+steps of one row. Archiving moves a whole top-level tree, so one open row anywhere in it keeps every
+finished row of that tree on Current.
+
 Keep Current about the work at hand: once the work has moved on, archive the rows `show` marks
 `· archivable`. Those rows are finished, with no open questions, and the user has looked at
 everything in them since it last changed. Anything else is refused with the reason, so never

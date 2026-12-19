@@ -282,7 +282,7 @@ def context(meta):
 # sessions; use on claude.ai or other computers is in the percentage and in no session.
 FAMILY = dict(sonnet=3, haiku=1)
 SPAN = dict(session=5*3600, daily=86400, weekly=7*86400)  # a limit's window by its group, ending at its reset
-LIMITS, SPENT, USAGE, SCAN = dict(at=0, busy=False, limits=None, error=None), {}, {}, threading.Lock()
+LIMITS, SPENT, USAGE, SCAN = dict(at=0, next=0, fails=0, updated=None, busy=False, limits=None, error=None), {}, {}, threading.Lock()
 
 def weight(model, u):
     hour, write = (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens", 0), u.get("cache_creation_input_tokens", 0)
@@ -302,13 +302,17 @@ def fetch_limits():
         req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={"Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20", "User-Agent": "convos-orchestrate"})
         data = json.load(urllib.request.urlopen(req, timeout=20))
         rows = data.get("limits") or [dict(kind=k, group=g, percent=v["utilization"], resets_at=v["resets_at"]) for k, g, f in (("session", "session", "five_hour"), ("weekly_all", "weekly", "seven_day")) if (v := data.get(f))]
-        LIMITS.update(limits=[dict(kind=r["kind"], group=r["group"], scope=r.get("scope"), percent=r.get("percent_precise", r["percent"]), resets=r["resets_at"]) for r in rows], error=None)
-    except (OSError, ValueError, KeyError, TypeError) as error: LIMITS.update(error=str(error))
+        LIMITS.update(limits=[dict(kind=r["kind"], group=r["group"], scope=r.get("scope"), percent=r.get("percent_precise", r["percent"]), resets=r["resets_at"]) for r in rows], error=None, fails=0, next=time.time()+60, updated=time.time())
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        # the endpoint rate-limits hard (and may send Retry-After: 0): wait what it asks, else 2, 4, 8 ... minutes up to half an hour
+        after = str((getattr(error, "headers", None) or {}).get("Retry-After") or "")
+        wait = int(after) if after.isdigit() and int(after) > 0 else min(60*2**(LIMITS["fails"]+1), 1800)
+        LIMITS.update(fails=LIMITS["fails"]+1, next=time.time()+wait, error=f"{error} (next try {time.strftime('%H:%M', time.localtime(time.time()+wait))})")
     finally: LIMITS.update(at=time.time(), busy=False)
 
 def refresh():
-    """Ask Anthropic for the account's limits again once the last answer is a minute old, off this thread."""
-    if time.time()-LIMITS["at"] > 60 and not LIMITS["busy"]:
+    """Ask Anthropic for the account's limits again once the last answer is a minute old (later after errors), off this thread."""
+    if time.time() >= LIMITS["next"] and not LIMITS["busy"]:
         LIMITS["busy"] = True
         threading.Thread(target=fetch_limits, daemon=True, name="orchestrate-usage").start()
 
@@ -336,11 +340,11 @@ def spent(path, since):
     return SPENT[path]
 
 def usage(share=True):
-    """The account's usage limits as Anthropic reports them (asked at most once a minute, off this thread), each with what every
-    Claude Code session on this computer spent of it: {limits: [{kind, group, scope, percent, resets, sessions: [{session,
-    cwd, share, points}]}], error}. A session's points are its weighted share of this computer's requests in the limit's window
-    (that model family's alone for a per-model limit) times the limit's percentage; subagents count to their session. Without
-    share no transcript is read and sessions stay empty."""
+    """The account's usage limits as Anthropic reports them (asked at most once a minute and less after errors, off this thread),
+    each with what every Claude Code session on this computer spent of it: {limits: [{kind, group, scope, percent, resets,
+    sessions: [{session, cwd, share, points}]}], error, updated (unix time of the last answer)}. A session's points are its weighted
+    share of this computer's requests in the limit's window (that model family's alone for a per-model limit) times the limit's
+    percentage; subagents count to their session. Without share no transcript is read and sessions stay empty."""
     refresh()
     with SCAN:
         if USAGE.get("key") == (LIMITS["at"], int(time.time()/5), share): return USAGE["value"]
@@ -358,5 +362,5 @@ def usage(share=True):
                 per[sid] = (per.get(sid, (0, None))[0]+sum(w for t, model, w in reqs.values() if t >= start and (not fam or fam in model)), per.get(sid, (0, None))[1] or cwd)
             total = sum(w for w, _ in per.values())
             return sorted([dict(session=sid, cwd=cwd, share=round(w/total, 4), points=round(w/total*l["percent"], 1)) for sid, (w, cwd) in per.items() if w], key=lambda x: -x["share"])
-        USAGE.update(key=(LIMITS["at"], int(time.time()/5), share), value=dict(error=LIMITS["error"], limits=[dict(l, sessions=split(l, start) if start else []) for l, start in windows]))
+        USAGE.update(key=(LIMITS["at"], int(time.time()/5), share), value=dict(error=LIMITS["error"], updated=LIMITS["updated"], limits=[dict(l, sessions=split(l, start) if start else []) for l, start in windows]))
         return USAGE["value"]
