@@ -56,13 +56,13 @@ def apply(s, e, body):
         if "status" in e["changes"]: item["history"].append(dict(status=e["changes"]["status"], actor=actor, at=at, why=e["changes"].get("why")))
     elif kind == "comment":
         if "wake" in e: s["items"][e["target"]].pop("wake", None)
-        s["comments"][e["comment"]] = dict(id=e["comment"], target=e["target"], reply_to=e["reply_to"], actor=actor, text=body, files=e.get("files", []), at=at, delivered=None if actor in ("user", "orchestrate") else at, notice=e.get("notice"))
+        s["comments"][e["comment"]] = dict(id=e["comment"], target=e["target"], reply_to=e["reply_to"], actor=actor, text=body, files=e.get("files", []), at=at, delivered=None if actor in ("user", "orchestrate") else at, notice=e.get("notice"), **({"steering": True} if e.get("steering") else {}))
     elif kind == "attach":
         s["attachments"][e["attachment"]] = dict(id=e["attachment"], target=e["target"], actor=actor, caption=body, at=at, replaces=e.get("replaces"), replaced_by=None, **e["file"])
         # a newer version of a result takes its place on the row; the old one stays reachable by its id
         if e.get("replaces"): s["attachments"][e["replaces"]]["replaced_by"] = e["attachment"]
     elif kind == "ask": s["asks"][e["ask"]] = dict(id=e["ask"], target=e["target"], options=e["options"], multi=e["multi"], kind=e["ask_kind"], detail=e["detail"], text=body, actor=actor, at=at, answer=None, delivered=None, cancelled=None)
-    elif kind == "answer": s["asks"][e["ask"]]["answer"] = dict(choices=e["choices"], text=body, actor=actor, at=at)
+    elif kind == "answer": s["asks"][e["ask"]]["answer"] = dict(choices=e["choices"], text=body, actor=actor, at=at, **({"steering": True} if e.get("steering") else {}))
     elif kind == "cancel": s["asks"][e["ask"]].update(cancelled=at, cancelled_by=actor)
     elif kind == "deliver":
         for i in e["ids"]: (s["comments"] if i[0] == "c" else s["asks"])[i]["delivered"] = at
@@ -92,6 +92,13 @@ def check(s, e):
         return i
     if kind == "open": return
     if s["session"] is None: raise ValueError("Session history is missing its open event")
+    if e.get("steering"):
+        if s["closed"]: raise ValueError("Steering requires an open session")
+        if kind == "comment" and (e["target"] not in s["items"] or not within(s, e["target"], scope)): raise ValueError("No steering item in this scope")
+        if kind == "answer":
+            a = s["asks"].get(e["ask"])
+            if not a or a["kind"] != "question" or not within(s, a["target"], scope): raise ValueError("No ordinary steering question in this scope")
+            if len(e["choices"]) != len(set(e["choices"])) or (a["options"] and not e["choices"]): raise ValueError("Select each answer choice exactly once")
     if s["closed"] and kind not in ("reopen", "comment", "deliver", "runtime", "meta", "answer", "cancel", "archive"): raise ValueError("Session is closed; reopen it first")
     if kind == "item": item(e["parent"] if e["parent"] is not None or scope is None else scope, "Parent")
     if kind in ("update", "attach", "comment", "ask"): item(e.get("item", e.get("target")))
@@ -306,6 +313,8 @@ def status(s):
     if s["closed"]: return "closed"
     values = set(effective(s).values()) | ({"input"} if open_asks(s) else set()) | ({"working"} if (s["runtime"] or {}).get("state") == "working" else set())
     return next((x for x in PRECEDENCE if x in values), "done" if s["items"] else "idle")
+
+def steered(entry): return entry.get("steering") or (entry.get("answer") or {}).get("steering")
 
 def pending(s, scope=None, again=()):
     """User words the agent has not received yet (and those in again, given once more): comments, answers, and questions the

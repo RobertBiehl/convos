@@ -456,8 +456,8 @@ def due_wakes(s):
 def retry_delivery(sid, s):
     if not (pending := store.pending(s)) or transcripts.holding(s["session"]): return False
     if s["session"]["origin"] != "gui": return channels.reachable(s)
-    # A local signal can arrive with the server down. Route it here, never from a producer process.
-    follow = any((p.get("notice") or "").startswith(("signal:", "wake:")) for p in pending)
+    # Local steering and signals can arrive with the server down; route them here, never from a producer process.
+    follow = any(store.steered(p) or (p.get("notice") or "").startswith(("signal:", "wake:")) for p in pending)
     return transcripts.limit(s["session"]) or (follow and not runtime.busy(sid))
 
 def pump():

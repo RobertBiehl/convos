@@ -104,6 +104,46 @@ def show(ctx: typer.Context):
     s = store.load(ident(ctx))
     report(ctx, dict(s, status=store.status(s), effective=store.effective(s)), board(s))
 
+def steering_scope(ctx):
+    sid, scope = ctx.obj["session"], ctx.obj["scope"]
+    if not sid or not re.fullmatch(r"o[0-9a-f]{11}", sid) or not scope or not re.fullmatch(r"i[1-9][0-9]*", scope):
+        raise ValueError("Steering requires an exact --session and --scope item")
+    return sid, scope
+
+@cmd
+def steering_status(ctx: typer.Context, receipt: str = typer.Option(None, "--receipt", help="Check delivery of a steering comment or answer by id")):
+    """Read a scoped board summary for a local steering client (JSON)."""
+    sid, scope = steering_scope(ctx)
+    s = store.load(sid)
+    if scope not in s["items"]: raise ValueError("Steering scope is not on this board")
+    effective = store.effective(s)
+    items = [dict(id=i, parent=x["parent"] if i != scope else None, title=x["title"], status=effective[i], why=x.get("why"))
+             for i, x in s["items"].items() if store.within(s, i, scope)]
+    questions = [dict(id=a["id"], target=a["target"], text=a["text"], options=a["options"], multi=a["multi"])
+                 for a in store.open_asks(s) if not s["closed"] and a["kind"] == "question" and store.within(s, a["target"], scope)]
+    result = dict(version=1, session=sid, scope=scope, closed=bool(s["closed"]), items=items, questions=questions)
+    if receipt is not None:
+        entry = (s["comments"] if receipt.startswith("c") else s["asks"]).get(receipt)
+        if not entry or not store.steered(entry) or not store.within(s, entry["target"], scope): raise ValueError("No steering receipt in this scope")
+        heard = transcripts.arrived(s["session"], persist=False)
+        result["receipt"] = dict(id=receipt, delivery="received" if heard is not None and receipt in heard else "sent" if entry["delivered"] else "queued")
+    ctx.obj["json"] = True
+    out(ctx, result, "")
+
+@cmd
+def steer(ctx: typer.Context, on: str = typer.Option(None, "--on", help="Item to comment on"), answer: str = typer.Option(None, "--answer", help="Open ordinary question to answer"),
+          choice: list[str] = typer.Option([], "--choice", help="Repeat for each selected option")):
+    """Queue an owner-approved comment or answer, reading its text from stdin (JSON)."""
+    sid, scope = steering_scope(ctx)
+    if (on is None) == (answer is None) or (on is not None and choice): raise ValueError("Use exactly one of --on ITEM or --answer QUESTION (with optional --choice)")
+    if scope not in store.load(sid)["items"]: raise ValueError("Steering scope is not on this board")
+    text = sys.stdin.read()
+    if not text.strip() and not choice: raise ValueError("Write a message or select an answer")
+    kind, fields = ("comment", dict(target=on, reply_to=None)) if on is not None else ("answer", dict(ask=answer, choices=choice))
+    _, event = store.emit(sid, kind, "user", text, scope=scope, steering=True, **fields)
+    ctx.obj["json"] = True
+    out(ctx, dict(version=1, session=sid, scope=scope, receipt=dict(id=event["comment" if on is not None else "ask"], delivery="queued")), "")
+
 @cmd
 def add(ctx: typer.Context, title: str, description: str = typer.Option("", "--description", "-d", help="Markdown; '-' reads stdin"),
         status: str = typer.Option("planned", "--status"), parent: str = typer.Option(None, "--parent", "-p"),
