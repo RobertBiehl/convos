@@ -610,9 +610,12 @@ button.badge { cursor: pointer; }
 @media (max-width: 860px) {
   html, body { font-size: 14px; }
   .shell { height: 100dvh; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); }
-  .top { gap: 8px; padding: max(6px, env(safe-area-inset-top)) 10px 6px; min-height: 50px; overflow: hidden; }
+  /* the top bar scrolls sideways when its buttons outgrow the screen; the back label stays readable, the logo drops its name */
+  .top { gap: 8px; padding: max(6px, env(safe-area-inset-top)) 10px 6px; min-height: 50px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; }
+  .top::-webkit-scrollbar { display: none; }
   .top > * { flex: none; }
-  .top .mback { flex: 0 1 auto; }
+  .top .mback { max-width: 42vw; }
+  .top .brand span { display: none; }
   .top .wide, .top .attention .long, .foot > :not(.fright), .foot .cchip, kbd, .hot { display: none; }
   .top .btn { padding: 6px; border: 1px solid var(--line); background: var(--panel2); }
   .mbtn { display: inline-grid; place-items: center; }
@@ -674,6 +677,7 @@ button.badge { cursor: pointer; }
   .composer textarea, .qcard .note input, .field input[type=text], .field textarea, .palette input { font-size: 16px; }  /* iOS zooms into smaller inputs */
   .sendbtn { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: #fff; }
   .sendbtn svg { width: 17px; height: 17px; }
+  .sendbtn:disabled { background: var(--line2); color: var(--faint); }
   .composer .clip { width: 30px; height: 30px; margin: 0; padding: 6px; }
 
   .qcard { padding: 13px 13px; }
@@ -739,3 +743,81 @@ button.badge { cursor: pointer; }
 .whyline.s-skipped { background: color-mix(in srgb, var(--skipped) 10%, transparent); border: 1px solid color-mix(in srgb, var(--skipped) 30%, transparent); }
 .side .sub .why { color: var(--blocked); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qcard.action .qh { color: var(--input); }
+/* the phone's menu sheet and the Settings page share one grouped-list look */
+.mbody.settings h5, .msheet h5 { margin: 16px 4px 6px; font: 600 10.5px var(--sans); text-transform: uppercase; letter-spacing: .07em; color: var(--faint); }
+.mbody.settings h5:first-child { margin-top: 2px; }
+.msheet h5 b, .settings h5 b { color: var(--dim); text-transform: none; letter-spacing: 0; }
+.settings .list, .msheet .list { border: 1px solid var(--line); border-radius: 11px; background: var(--panel2); overflow: hidden; }
+.msheet .list + .list { margin-top: 10px; }
+.settings .li, .msheet .li { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 44px; padding: 9px 12px; border-top: 1px solid var(--line); text-align: left; color: var(--text); font-size: 14px; }
+.settings .li:first-child, .msheet .li:first-child { border-top: 0; }
+button.li:active { background: var(--accent-bg); }
+.settings .li > svg, .msheet .li > svg { width: 17px; height: 17px; flex: none; color: var(--dim); }
+.li .lt { flex: 1; min-width: 0; }
+.li small { display: block; color: var(--faint); font-size: 12px; line-height: 1.35; margin-top: 1px; }
+.li .v { margin-left: auto; color: var(--faint); font-size: 12.5px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.li .v svg { width: 13px; height: 13px; }
+.li.danger, .li.danger > svg { color: var(--failed); }
+.li.warn > svg { color: var(--input); }
+.settings .switch[aria-checked=true] { background: var(--done); }
+.settings .switch[aria-checked=true] span { transform: translateX(14px); }
+.settings .seg { display: inline-flex; background: var(--hover); border-radius: 8px; padding: 2px; }
+.settings .seg button { padding: 4px 10px; border-radius: 6px; color: var(--dim); font-size: 12.5px; }
+.settings .seg button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.settings .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--blocked); display: inline-block; }
+.settings .dot.on { background: var(--done); }
+.settings .err { color: var(--blocked); font-size: 12.5px; margin: 8px 4px 0; }
+.settings .setup { margin-top: 10px; background: color-mix(in srgb, var(--input) 7%, var(--panel)); border-color: color-mix(in srgb, var(--input) 35%, var(--line)); }
+.settings .setup .li { align-items: flex-start; }
+.settings .setup .li > svg { color: var(--input); margin-top: 2px; }
+.settings .setup ol { margin: 6px 0; padding-left: 20px; font-size: 13px; line-height: 1.5; }
+.settings code.fp { word-break: break-all; font-size: 10.5px; }
+.settings .linkbtn { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.scrim:has(> .msheet) { place-items: end stretch; }
+.modal.msheet { height: auto; max-height: 88dvh; overflow-y: auto; overscroll-behavior: contain; padding: 0 12px calc(14px + env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; border-top: 1px solid var(--line2); animation: sheet .26s var(--ease); }
+.msheet .grab { width: 36px; height: 4px; border-radius: 4px; background: var(--line2); margin: 8px auto 6px; }
+.msearch { display: flex; align-items: center; gap: 8px; width: 100%; height: 38px; padding: 0 12px; margin: 4px 0 10px; border-radius: 10px; background: var(--hover); color: var(--faint); font-size: 14px; }
+.msearch svg { width: 15px; height: 15px; }
+/* the phone's search field: the menu's search box, now typed into */
+.modal .msearch.on { flex: none; width: auto; margin: 10px 16px 0; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line2); color: var(--faint); }
+.modal .msearch.on:focus-within { box-shadow: 0 0 0 3px var(--accent-bg), inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, var(--line2)); }
+.msearch input { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: var(--text); font: 16px var(--sans); -webkit-appearance: none; }
+.msearch input::-webkit-search-cancel-button { display: none; }
+.msearch .clr { width: 18px; height: 18px; border-radius: 50%; background: var(--line2); color: var(--panel); font-size: 13px; line-height: 18px; display: grid; place-items: center; flex: none; }
+.settings .li mark { background: none; color: var(--accent); font-weight: 700; }
+.settings .li > .si { flex: none; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.tile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 11px 2px 9px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel2); font-size: 12px; font-weight: 550; color: var(--text); }
+.tile svg { width: 21px; height: 21px; color: var(--accent); }
+.tile:disabled { opacity: .45; }
+.tile:active:not(:disabled) { background: var(--accent-bg); }
+.tile .badge { position: absolute; top: 6px; right: 8px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--input); color: #fff; font: 700 10px/17px var(--sans); }
+/* phone top bar: back as a chip, the needs-you chip labelled on the sessions page, usage as a ring, the connection only when down */
+.uring, .mconn, .attention .mlabel { display: none; }
+.uring { width: 30px; height: 30px; padding: 0; flex: none; }
+.uring svg { width: 30px; height: 30px; }
+.uring circle { fill: none; stroke: var(--line); stroke-width: 3; }
+.uring circle.fill { stroke: var(--accent); stroke-linecap: round; }
+.uring.warm circle.fill { stroke: var(--input); }
+.uring.near circle.fill { stroke: var(--failed); }
+.uring text { font: 700 8.5px var(--sans); fill: var(--dim); }
+@media (max-width: 860px) {
+  .top .uchip, .top .net, .top .netchip, .top .mnew { display: none; }
+  .top .uring { display: inline-block; }
+  .top .mconn { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border-radius: 99px; color: var(--blocked); background: color-mix(in srgb, var(--blocked) 12%, transparent); font-weight: 600; font-size: 13px; }
+  .top .mconn svg { width: 15px; height: 15px; }
+  .top:not(.deep) .attention .mlabel { display: inline; }
+  .top .mback { padding: 0 12px 0 7px; height: 34px; border-radius: 99px; background: var(--accent-bg); font-size: 14px; }
+  .top .mback svg { width: 17px; height: 17px; }
+}
+@media (max-width: 860px) {
+  .scrim:has(> .modal.sub) { place-items: end stretch; }
+  .modal.sub, .modal.palette.sub { height: auto; max-height: 88dvh; border-radius: 18px 18px 0 0; border-top: 1px solid var(--line2); animation: sheet .26s var(--ease); }
+  .modal.sub header { padding-top: 14px; }
+  .modal.sub .mbody { flex: 1 1 auto; min-height: 0; overscroll-behavior: contain; }
+  .modal.sub > .mbody:last-child { padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+}
+/* a page opened from the phone's menu (or from Settings) leads back with a chip, like the top bar's back chip */
+.modal header .mback { display: inline-flex; align-items: center; gap: 3px; height: 30px; margin-right: 10px; padding: 0 11px 0 6px; border-radius: 99px; background: var(--accent-bg); color: var(--accent); font-size: 13.5px; font-weight: 600; vertical-align: middle; }
+.modal header .mback svg { width: 16px; height: 16px; }
+.settings .setup li { margin: 3px 0; }
