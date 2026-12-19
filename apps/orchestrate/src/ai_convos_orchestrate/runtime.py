@@ -6,7 +6,7 @@ message on stdin. Codex and Muse take one prompt per process, so each of their t
 messages through their provider's own channel (Claude Code messaging socket, codex queue); whatever cannot be delivered
 stays pending for the agent's `inbox`.
 """
-import collections, contextlib, faulthandler, json, mmap, os, queue, re, shutil, signal, subprocess, sys, threading, time, uuid
+import collections, contextlib, faulthandler, json, mmap, os, queue, re, shutil, signal, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 from . import store, channels, transcripts
 
@@ -253,11 +253,16 @@ def event(line):
 def login_path():
     """Agents' tools live where the user's shell finds them (Homebrew, nvm, ~/.local/bin), but a server started by launchd or from a bare
     environment gets /usr/bin:/bin. Before anything starts, PATH becomes the user's interactive login shell's, then what this process
-    had, then the usual tool folders."""
-    try: out = subprocess.run([os.environ.get("SHELL") or "/bin/zsh", "-ilc", 'printf "\n<path>%s</path>" "$PATH"'], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.SubprocessError): out = ""
-    shell = (m[1] if (m := re.search(r"<path>(.*?)</path>", out)) else "").split(":")
-    os.environ["PATH"] = ":".join(dict.fromkeys(d for d in [*shell, *os.environ.get("PATH", "").split(":"), "/opt/homebrew/bin", "/usr/local/bin", str(Path.home()/".local/bin")] if d))
+    had, then the usual tool folders. The shell writes its PATH to a file and reads no input; only it is waited for (at most 15 s,
+    then it and whatever it started are killed), so a startup file that prompts or a daemon it leaves running cannot hold the server."""
+    with tempfile.NamedTemporaryFile("r", suffix=".path") as f:
+        try:
+            shell = subprocess.Popen([os.environ.get("SHELL") or "/bin/zsh", "-ilc", 'printf %s "$PATH" > "$1"', "path", f.name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            try: shell.wait(15)
+            except subprocess.TimeoutExpired: os.killpg(shell.pid, signal.SIGKILL)
+        except OSError: pass
+        found = f.read().split(":")
+    os.environ["PATH"] = ":".join(dict.fromkeys(d for d in [*found, *os.environ.get("PATH", "").split(":"), "/opt/homebrew/bin", "/usr/local/bin", str(Path.home()/".local/bin")] if d))
 
 def startable(meta):
     """The session's agent can start: its tool is on PATH and its folder is there."""
