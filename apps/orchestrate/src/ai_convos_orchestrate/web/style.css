@@ -119,6 +119,14 @@ kbd + kbd { margin-left: 2px; }
 .side h6 { margin: 14px 14px 6px; font: 600 10.5px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); display: flex; align-items: center; gap: 8px; }
 .side h6 .grow { flex: 1; }
 .sessions { overflow-y: auto; padding: 0 8px 12px; flex: 1; }
+/* dragging a session into place: the lifted row (and its sub-sessions) follow the pointer above the others, which slide apart
+   around a dashed slot where it will land */
+.sessions { position: relative; }
+.srow { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.srow.lift { z-index: 3; background: var(--raise); box-shadow: 0 8px 24px rgba(0,0,0,.28), 0 0 0 1px var(--line2); cursor: grabbing; transition: none; }
+.srow.carried { z-index: 2; opacity: .55; transition: none; }
+.srow.shift { transition: transform .16s var(--ease); }
+.dropmark { position: absolute; right: 8px; border: 1.5px dashed color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 8px; background: var(--accent-bg); pointer-events: none; transition: top .16s var(--ease); }
 .srow { position: relative; display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: start; padding: 7px 8px; border-radius: 8px; cursor: pointer; transition: background .15s; margin-top: 1px; }
 .srow:hover { background: var(--hover); }
 .srow.cur { background: var(--accent-bg); }

@@ -6,7 +6,7 @@ const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStor
 const S = {
   sessions: [], meta: null, cur: null, detail: {}, sel: {}, collab: null,
   overlay: null, closed: false, toast: null, pulses: {}, conn: false, askFocus: null, askPick: {}, drafts: {}, attach: {}, drop: false, optimistic: {}, res: {}, shown: {},
-  seen: store("seen") || {}, prev: {},
+  seen: store("seen") || {}, prev: {}, order: [],
 };
 let paint = () => {}, followLatest = () => {}, holdDetail = () => {};
 // a phone shows one pane at a time: sessions, a session's board, or the detail of a row or the session (its chat). Each step in is a
@@ -251,7 +251,9 @@ const G = {
 function ordered() {
   const vis = S.sessions.filter((s) => S.closed || !s.closed || s.id === S.cur), ids = new Set(vis.map((s) => s.id)), kids = {};
   for (const s of vis) { const p = s.parent?.split(":")[0]; (kids[p && ids.has(p) ? p : ""] ||= []).push(s); }
-  const out = [], walk = (k, depth) => (kids[k] || []).sort((a, b) => a.created.localeCompare(b.created)).forEach((s) => { out.push({ s, depth }); walk(s.id, depth + 1); });
+  // siblings in the order the user dragged them into (the same on every device), the rest after them by creation
+  const rank = new Map(S.order.map((id, n) => [id, n])), at = (s) => rank.get(s.id) ?? Infinity;
+  const out = [], walk = (k, depth) => (kids[k] || []).sort((a, b) => at(a) - at(b) || a.created.localeCompare(b.created)).forEach((s) => { out.push({ s, depth, p: k }); walk(s.id, depth + 1); });
   walk("", 0);
   return out;
 }
@@ -360,6 +362,8 @@ function connect() {
   // the open session reloads on every change; a board cached from earlier reloads when it fell behind (or its agent received
   // words since), so switching back is current
   es.addEventListener("usage", (e) => set({ usage: JSON.parse(e.data) }));
+  // the stream can still carry the order from before your last drop; until your own arrives (or 5s pass) an older one would undo it
+  es.addEventListener("order", (e) => { const o = JSON.parse(e.data), p = S.orderSent; if (p && Date.now() - p.at < 5000 && o.join() !== p.ids) return; set({ order: o, orderSent: null }); });
   es.addEventListener("session", (e) => { const s = JSON.parse(e.data); upsert(s); if (s.id === S.cur || behind(s)) scheduleDetail(s.id); paint(); });
 }
 
@@ -651,14 +655,75 @@ function ContextBar({ c, busy, big }) {
   </div>`;
 }
 
+// dragging a session into place: a mouse lifts it after a few pixels, a finger after holding still for a moment (so a swipe still
+// scrolls). The row follows the pointer with its sub-sessions, its siblings slide apart, and a dashed slot shows where it lands; the
+// new order goes to the server, which sends it to every open list. Escape puts it back.
+function useReorder(box, rows) {
+  const g = useRef(null), last = useRef(0), [mark, setMark] = useState(null);
+  const scroller = (el) => { while (el && !(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement; return el || document.scrollingElement; };
+  const end = (drop) => {
+    const d = g.current; g.current = null; clearTimeout(d?.timer); setMark(null);
+    if (d) { removeEventListener("pointermove", d.fn.move); removeEventListener("pointerup", d.fn.up); removeEventListener("pointercancel", d.fn.cancel); removeEventListener("keydown", d.fn.esc, true); }
+    if (!d?.on) return;
+    last.current = Date.now();
+    box.current.querySelectorAll(".lift, .carried, .shift").forEach((el) => { el.classList.remove("lift", "carried", "shift"); el.style.transform = ""; });
+    if (!drop || d.k === d.from) return;
+    const rest = d.sibs.map((x) => x.id).filter((id) => id !== d.id); rest.splice(d.k, 0, d.id);
+    let n = 0; const ids = rows.map((r) => d.sibs.some((x) => x.id === r.s.id) ? rest[n++] : r.s.id), order = [...ids, ...S.order.filter((id) => !ids.includes(id))];
+    set({ order, orderSent: { ids: order.join(), at: Date.now() } }); api.post("/api/order", { ids: order }).catch(fail);
+  };
+  const begin = () => {
+    const d = g.current, el = (id) => box.current.querySelector(`[data-session="${id}"]`), i = rows.findIndex((r) => r.s.id === d.id), depth = rows[i].depth;
+    // each sibling with everything under it, as one block of the list
+    const block = (j) => { let k = j + 1; while (k < rows.length && rows[k].depth > rows[j].depth) k++; const a = el(rows[j].s.id), b = el(rows[k - 1].s.id); return { id: rows[j].s.id, top: a.offsetTop, bottom: b.offsetTop + b.offsetHeight, kids: rows.slice(j + 1, k).map((r) => r.s.id) }; };
+    d.sibs = rows.map((r, j) => r.p === rows[i].p && !r.s.closed ? block(j) : null).filter(Boolean);
+    Object.assign(d, { on: true, from: d.sibs.findIndex((x) => x.id === d.id), scroll: scroller(box.current), depth });
+    const me = d.sibs[d.from], o = d.sibs.filter((x) => x.id !== d.id);
+    d.k = d.from; d.st = d.scroll.scrollTop; d.h = me.bottom - me.top; d.gap = o.length && d.sibs.length > 1 ? Math.max(0, d.sibs[1].top - d.sibs[0].bottom) : 0;
+    el(d.id).classList.add("lift"); d.sibs[d.from].kids.forEach((id) => el(id).classList.add("carried"));
+    if (d.touch) navigator.vibrate?.(12);
+    drawAt(d.y);
+  };
+  const drawAt = (y) => {
+    const d = g.current, r = box.current.getBoundingClientRect(), py = y - r.top + box.current.scrollTop, others = d.sibs.filter((x) => x.id !== d.id), H = d.h + d.gap;
+    d.k = others.filter((x) => (x.top + x.bottom) / 2 < py).length;
+    const dy = y - d.y0 + d.scroll.scrollTop - d.st, put = (id, t) => { const el = box.current.querySelector(`[data-session="${id}"]`); el.style.transform = t ? `translateY(${t}px)` : ""; return el; };
+    [d.id, ...d.sibs[d.from].kids].forEach((id) => put(id, dy));
+    // the siblings between its old place and the new one move over by its height, opening the slot it will drop into
+    others.forEach((x, j) => [x.id, ...x.kids].forEach((id) => put(id, d.k > d.from && j >= d.from && j < d.k ? -H : d.k <= d.from && j >= d.k && j < d.from ? H : 0).classList.add("shift")));
+    setMark({ y: d.k > d.from ? others[d.k - 1].bottom - d.h : d.k < d.from ? others[d.k].top : d.sibs[d.from].top, h: d.h, x: d.depth * 14 });
+    const s = d.scroll === document.scrollingElement ? { top: 0, bottom: innerHeight } : d.scroll.getBoundingClientRect();
+    if (y < s.top + 44) d.scroll.scrollTop -= 10; else if (y > s.bottom - 44) d.scroll.scrollTop += 10;
+  };
+  const move = (e) => {
+    const d = g.current; if (!d || e.pointerId !== d.pid) return;
+    if (!d.on) { if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > (d.touch ? 8 : 5)) d.touch ? end(false) : (d.y = e.clientY, begin()); return; }
+    e.preventDefault(); d.y = e.clientY; drawAt(e.clientY);
+  };
+  const up = (e) => g.current && e.pointerId === g.current.pid && end(true), cancel = () => end(false);
+  const esc = (e) => { if (e.key === "Escape" && g.current?.on) { e.preventDefault(); e.stopPropagation(); end(false); } };
+  // a finger that holds a session must not scroll the list as well
+  useEffect(() => { const el = box.current, stop = (e) => g.current?.on && e.cancelable && e.preventDefault(); el.addEventListener("touchmove", stop, { passive: false }); return () => el.removeEventListener("touchmove", stop); }, []);
+  useEffect(() => () => end(false), []);
+  const down = (e, s) => {
+    if (s.closed || e.button || e.target.closest("button") || rows.filter((r) => r.p === rows.find((x) => x.s.id === s.id).p && !r.s.closed).length < 2) return;
+    const touch = e.pointerType !== "mouse";
+    // the listeners of this render stay with the drag, so the same ones are removed after any re-render
+    g.current = { id: s.id, pid: e.pointerId, x0: e.clientX, y0: e.clientY, y: e.clientY, touch, fn: { move, up, cancel, esc }, timer: touch ? setTimeout(() => g.current && !g.current.on && begin(), 380) : 0 };
+    addEventListener("pointermove", move, { passive: false }); addEventListener("pointerup", up); addEventListener("pointercancel", cancel); addEventListener("keydown", esc, true);
+  };
+  // a drop also ends in a click on the row; that click is not a choice of session
+  return { mark, down, clicked: () => Date.now() - last.current > 250 };
+}
 function Sidebar() {
-  const rows = ordered(), closedCount = S.sessions.filter((s) => s.closed).length;
+  const rows = ordered(), closedCount = S.sessions.filter((s) => s.closed).length, box = useRef(), drag = useReorder(box, rows);
   return html`<aside class="side">
     <h6><span class="grow">Sessions</span><${Hot} k="n">new<//></h6>
-    <div class="sessions">
+    <div class="sessions" ref=${box}>
+      ${drag.mark ? html`<div class="dropmark" style=${{ top: `${drag.mark.y}px`, height: `${drag.mark.h}px`, left: `${drag.mark.x + 8}px` }} />` : null}
       ${rows.map(({ s, depth }, i) => {
         const unread = s.id !== S.cur && s.seq > (S.seen[s.id] || 0);
-        return html`<div key=${s.id} data-session=${s.id} class="srow ${s.id === S.cur ? "cur" : ""} ${s.closed ? "closed" : ""} ${depth ? "child" : ""}" style=${depth > 1 ? { marginLeft: `${depth * 14}px` } : null} onClick=${() => go(s.id)}>
+        return html`<div key=${s.id} data-session=${s.id} class="srow ${s.id === S.cur ? "cur" : ""} ${s.closed ? "closed" : ""} ${depth ? "child" : ""}" style=${depth > 1 ? { marginLeft: `${depth * 14}px` } : null} onPointerDown=${(e) => drag.down(e, s)} onClick=${() => drag.clicked() && go(s.id)}>
           <${SI} s=${s.status} />
           <div style="min-width:0">
             <div class="title">${s.title}</div>
