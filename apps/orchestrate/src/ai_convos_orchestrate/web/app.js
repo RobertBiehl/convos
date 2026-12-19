@@ -240,6 +240,8 @@ const G = {
   chev: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 5 5-5 5"/></svg>`,
   moon: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"/></svg>`,
   device: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="1.5" width="7" height="13" rx="1.6"/><path d="M7 12.3h2"/></svg>`,
+  cert: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8 13 4v3.6c0 3-2.1 5.4-5 6.6-2.9-1.2-5-3.6-5-6.6V4z"/><path d="m5.8 8 1.6 1.6 3-3"/></svg>`,
+  bell: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1 1H3z"/><path d="M6.5 14a1.5 1.5 0 0 0 3 0"/></svg>`,
   lock: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg>`,
   wifi: html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 6.2a8.5 8.5 0 0 1 12 0M4.2 8.6a5.3 5.3 0 0 1 7.6 0M6.4 11a2.2 2.2 0 0 1 3.2 0"/><circle cx="8" cy="13.1" r=".6" fill="currentColor"/></svg>`,
   logo: html`<svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="var(--raise)" stroke="var(--line2)"/><circle cx="10" cy="16" r="3.4" fill="var(--accent)"/><circle cx="22" cy="9" r="3" fill="var(--done)"/><circle cx="22" cy="23" r="3" fill="var(--input)"/><path d="M13 15l6-4.5M13 17l6 4.5" stroke="var(--faint)" stroke-width="1.6"/></svg>`,
@@ -345,9 +347,13 @@ function upsert(s) {
   if (before && before !== "done" && s.status === "done") pulse(s.id, "status");
   S.prev[s.id] = s.status;
 }
+// this tab tells the server whether it is on screen (keepalive: the hidden report still leaves as the phone sleeps), so a
+// device showing orchestrate gets the toast instead of a push
+const TAB = Math.random().toString(36).slice(2), onScreen = () => fetch("/api/push", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-Orchestrate": "1" }, body: JSON.stringify({ tab: TAB, visible: document.visibilityState === "visible" }) }).catch(() => {});
+document.addEventListener("visibilitychange", onScreen);
 function connect() {
-  const es = new EventSource("/api/stream");
-  es.onopen = () => set({ conn: true });
+  const es = new EventSource(`/api/stream?tab=${TAB}`);
+  es.onopen = () => (set({ conn: true }), onScreen());
   // a stream that ends because this device was disconnected (or the link renewed) shows how to sign in again, not "reconnecting"
   es.onerror = () => { set({ conn: false }); fetch("/api/meta").then((r) => r.status === 401 && (es.close(), locked())).catch(() => {}); };
   es.addEventListener("version", (e) => { const v = JSON.parse(e.data); if (!S.version) S.version = v; else if (v !== S.version) reloadInPlace(); });
@@ -558,7 +564,7 @@ function commands() {
     { group: "View", keys: ["i"], label: "Convos on this computer: is the archive current, sync, relay, disk", run: () => set({ overlay: { kind: "convos" } }) },
     { group: "View", keys: ["u"], label: "Usage limits (5h, week) and each session's share", run: () => set({ overlay: { kind: "usage" } }) },
     { group: "View", keys: ["⇧", "L"], label: "Toggle light / dark", run: toggleTheme },
-    { group: "View", keys: [], label: "Settings: theme, connection", run: () => set({ overlay: { kind: "settings" } }) },
+    { group: "View", keys: [], label: "Settings: notifications, theme, connection", run: () => set({ overlay: { kind: "settings" } }) },
     { group: "View", keys: ["⌘", "K"], label: "Command palette", phone: false, run: () => set({ overlay: { kind: "palette" } }) },
     { group: "View", keys: ["?"], label: "Keyboard shortcuts", run: () => set({ overlay: { kind: "help" } }) },
   ];
@@ -1536,26 +1542,96 @@ function Phone() {
   <//>`;
 }
 
+// phone notifications: this browser subscribes with the server's key, and the server pushes "needs" (encrypted for this browser)
+// whenever a new question or request appears; a tap opens what needs you (/#needs). A browser runs the service worker only behind
+// a certificate it trusts, so a phone on the LAN first installs this computer's CA, once.
+// SW: the service worker runs only behind a trusted certificate, so its registration also tells whether this device trusts it.
+// An iPhone has no PushManager in a Safari tab, only in the Home Screen app (iOS 16.4+), which keeps its pairing since iOS 17.2.
+const SW = !!navigator.serviceWorker && isSecureContext, PUSH = SW && "PushManager" in window, UA = navigator.userAgent;
+const IOS = /iPhone|iPad|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1), ANDROID = /Android/.test(UA);
+const IOSV = IOS ? +(((UA.match(/ OS (\d+)_(\d+)/) || UA.match(/Version\/(\d+)\.(\d+)/) || []).slice(1, 3)).join(".") || 0) : 0;
+const HOME = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+let swReg = null, pushKey = null;
+const worker = () => navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready);
 // every way to "what needs you" without a question in view: the open question of the session that most recently needed you
 const needs = () => { const n = S.sessions.filter((s) => s.status === "input" && !s.closed).sort((a, b) => b.updated.localeCompare(a.updated))[0]; if (n) needYou(n.id); };
+// at boot a subscribed browser tells the server again (it forgets a subscription its push service reported gone)
+async function pushSync() {
+  if (!SW) return;
+  try {
+    swReg = await worker(); set({ swOk: true });
+    if (!PUSH) return;
+    pushKey = (await api.get("/api/push")).key;
+    const sub = await swReg.pushManager.getSubscription(); set({ push: !!sub, pushErr: null });
+    if (sub) await api.post("/api/push", { endpoint: sub.endpoint, keys: sub.toJSON().keys, on: true });
+  }
+  catch (e) { set({ push: false, pushErr: e.message || String(e), swOk: false }); }
+}
+// switching on calls subscribe first thing in the tap's handler, with the worker and key fetched beforehand: Safari takes a
+// subscription only straight from a user gesture, and subscribe asks for the notification permission itself
+async function setPush(on) {
+  try {
+    if (on) {
+      const sub = await (swReg || (swReg = await worker())).pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey || (pushKey = (await api.get("/api/push")).key) });
+      await api.post("/api/push", { endpoint: sub.endpoint, keys: sub.toJSON().keys, on: true });
+      return set({ push: true, pushErr: null });
+    }
+    const old = await (swReg || await worker()).pushManager.getSubscription();
+    if (old) { await api.post("/api/push", { endpoint: old.endpoint, on: false }); await old.unsubscribe(); }
+    set({ push: false, pushErr: null });
+  } catch (e) { set({ pushErr: e.name === "NotAllowedError" ? `Notifications are blocked for Orchestrate: allow them in ${IOS ? "Settings → Notifications → Orchestrate" : "the browser's site settings"}, then try again.` : e.message || String(e) }); }
+}
+// what is still missing before this device can switch notifications on, as steps for its own system
+// installing this computer's CA: required where the browser runs the service worker only behind a trusted certificate (Android,
+// Chrome, Firefox), optional on an iPhone, whose Safari also runs it once its warning is accepted; there it only drops that warning
+function certSteps() {
+  const ca = html`<a href="/ca.crt" download="orchestrate-ca.crt">Download the certificate</a>`;
+  return IOS ? [html`In Safari (not the Home Screen app): ${ca} and tap <b>Allow</b>`, html`Settings → <b>Profile Downloaded</b> at the top (or General → VPN & Device Management → <b>Convos Orchestrate local CA</b>) → <b>Install</b>, with your passcode`,
+    html`Settings → General → About → <b>Certificate Trust Settings</b> → turn on <b>Convos Orchestrate local CA</b>`, "Open Orchestrate again: Safari no longer warns"]
+    : [ca, html`${ANDROID ? "Android" : "This device"}: ${ANDROID ? html`Settings → Security → Encryption & credentials → Install a certificate → <b>CA certificate</b> (search Settings for "CA certificate")` : "add it to the system's trusted certificates"}`, "Close this tab and open Orchestrate again: the browser no longer warns"];
+}
+function setupSteps() {
+  const lan = S.net?.client === "lan", out = [];
+  if (IOS && IOSV && IOSV < 16.4) return [html`Notifications need iOS 16.4 or newer; this one runs ${IOSV}. Update in Settings → General → Software Update.`];
+  if (lan && S.swOk === false) out.push(...certSteps());
+  if (IOS && !HOME) out.push(html`In Safari: Share → <b>Add to Home Screen</b>`, html`Open Orchestrate from its Home Screen icon, then come back to Settings${IOSV && IOSV < 17.2 ? " (before iOS 17.2 the Home Screen app is not signed in: pair it again from the computer's QR code)" : ""}`);
+  return out;
+}
 
 // one list row: icon, label (with a second line), and whatever sits on the right; a row with run is a button
 const Li = ({ icon, label, sub, right, run, cls = "" }) => html`<${run ? "button" : "div"} class="li ${cls}" onClick=${run}>${typeof icon === "string" ? G[icon] : icon}<span class="lt">${label}${sub ? html`<small>${sub}</small>` : null}</span>${right != null ? html`<span class="v">${right}</span>` : null}<//>`;
-// Settings: everything about this device in one page (a sheet when opened from the phone's menu): theme, connection
+// Settings: everything about this device in one page (a sheet when opened from the phone's menu): notifications, theme, connection
 function Settings() {
-  const close = () => set({ overlay: null }), n = S.net, lan = n?.client === "lan";
-  const theme = document.documentElement.dataset.theme || "auto", rel = (t) => t ? `${ago(t)} ago` : "";
+  const close = () => set({ overlay: null }), n = S.net, lan = n?.client === "lan", [busy, setBusy] = useState(false), flip = () => { setBusy(true); setPush(!S.push).finally(() => setBusy(false)); };
+  const theme = document.documentElement.dataset.theme || "auto", certBad = lan && S.swOk === false, rel = (t) => t ? `${ago(t)} ago` : "", steps = setupSteps();
+  const [certOpen, setCertOpen] = useState(false), optional = lan && IOS && S.swOk;  // an iPhone may skip the CA: the row offers it
   useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
   return html`<${Modal} title="Settings" onClose=${close}><div class="mbody settings">
+    <h5>Notifications</h5>
+    <div class="list">${PUSH && !steps.length ? html`
+      <${Li} icon="bell" label=${lan ? "On this phone" : "In this browser"} sub="A notification when a question or request needs you" right=${html`<button class="switch" role="switch" disabled=${busy} aria-checked=${S.push ? "true" : "false"} aria-label="Notifications on this device" onClick=${flip}><span /></button>`} />
+      ${S.push ? html`<${Li} icon="play" label="Send a test" right="arrives in 6 s" run=${() => api.post("/api/push", { test: true }).then(() => toast("Test notification in 6 s: leave the browser now"), fail)} />` : null}`
+      : steps.length ? html`<${Li} icon="bell" label=${lan ? "On this phone" : "In this browser"} sub=${`Not yet: ${steps.length === 1 ? "one step" : `${steps.length} steps`} below`} right=${html`<button class="switch" role="switch" disabled aria-checked="false" aria-label="Notifications on this device"><span /></button>`} />`
+      : html`<${Li} icon="bell" label="Not available" sub=${`This browser cannot receive push notifications${isSecureContext ? "" : " on this page"}`} />`}
+    </div>
+    ${S.pushErr && !certBad ? html`<p class="err">${S.pushErr} <button class="linkbtn" onClick=${() => worker().then((r) => r.showNotification("Orchestrate", { body: "Shown by this device itself, without a push", tag: "local-test" })).then(() => toast("Shown without a push: if you see it, this device can show notifications"), fail)}>Show one without a push</button> to tell whether pushes or notifications fail.</p>` : null}
+    ${steps.length ? html`<div class="list setup"><div class="li">${G.cert}<span class="lt">Set up notifications on this ${IOS ? (/iPad/.test(UA) || !/iPhone/.test(UA) ? "iPad" : "iPhone") : ANDROID ? "Android phone" : "device"}
+      <ol>${steps.map((x) => html`<li>${x}</li>`)}</ol>
+      ${certBad ? html`<small>The certificate can vouch only for home-network addresses, never for a website. Fingerprint: <code class="fp">${n?.ca}</code></small>` : null}</span></div></div>` : null}
     <h5>Appearance</h5>
     <div class="list"><${Li} icon="moon" label="Theme" right=${html`<span class="seg">${["auto", "light", "dark"].map((t) => html`<button class=${theme === t ? "on" : ""} onClick=${() => setTheme(t)}>${t[0].toUpperCase() + t.slice(1)}</button>`)}</span>`} /></div>
     <h5>Connection</h5>
     <div class="list">${lan ? html`
       <${Li} icon="lock" label="Home network · encrypted" sub=${`${n.ip}:${n.port} · ${S.conn ? "live" : "reconnecting…"}`} right=${html`<span class="dot ${S.conn ? "on" : ""}" />`} />
-      ${n.device ? html`<${Li} icon="device" label="This device" sub=${`${n.device.name} · paired ${rel(n.device.paired)}`} />` : null}`
+      ${n.device ? html`<${Li} icon="device" label="This device" sub=${`${n.device.name} · paired ${rel(n.device.paired)}`} />` : null}
+      <${Li} icon="cert" label="Certificate" sub=${!SW ? "" : optional ? "Accepted in Safari · install it to drop the warning (optional)" : S.swOk ? "Trusted on this device" : certBad ? "Not trusted yet: the browser warns" : "Checking…"}
+        right=${optional ? html`<span class=${certOpen ? "open" : ""}>${G.chev}</span>` : S.swOk ? "✓" : null} cls=${certBad ? "warn" : ""} run=${optional ? () => setCertOpen(!certOpen) : null} />`
       : html`<${Li} icon="lock" label="This computer" sub=${n?.lan ? `Also on the home network at ${n.ip}:${n.port}` : "Localhost only"} />
       <${Li} icon="device" label="Phones and tablets" sub="Pair a phone, see and disconnect devices" right=${G.chev} run=${() => set({ overlay: { kind: "phone", from: S.overlay } })} />`}
     </div>
+    ${optional && certOpen ? html`<div class="list setup"><div class="li">${G.cert}<span class="lt">Trust this computer's certificate on this iPhone
+      <ol>${certSteps().map((x) => html`<li>${x}</li>`)}</ol>
+      <small>Optional: notifications and the Home Screen icon work without it. The certificate can vouch only for home-network addresses, never for a website. Fingerprint: <code class="fp">${n?.ca}</code></small></span></div></div>` : null}
   </div><//>`;
 }
 // the phone's menu, a sheet over the page: the frequent actions as tiles, then this session's actions, then the rest and Settings
@@ -1580,7 +1656,7 @@ function Search() {
     [board && html`This session · <b>${s.title}</b>`, board ? sessionActions(s) : []],
     ["Orchestrate", [{ icon: "plus", label: "New session", run: run(newSession) }, { icon: "eye", label: S.closed ? "Hide closed sessions" : "Show closed sessions", run: run(() => set({ closed: !S.closed })) },
       { icon: "db", label: "Convos archive", right: G.chev, run: deeper("convos") }, { icon: "gauge", label: "Usage", sub: "5h and week limits, each session's share", right: G.chev, run: deeper("usage") },
-      { icon: "gear", label: "Settings", sub: "Theme, connection", right: G.chev, run: deeper("settings") }]]].map(([h, rows]) => [h, rows.filter((x) => !q || x.label.toLowerCase().includes(q.toLowerCase()))]).filter(([, rows]) => rows.length);
+      { icon: "gear", label: "Settings", sub: "Notifications, theme, connection", right: G.chev, run: deeper("settings") }]]].map(([h, rows]) => [h, rows.filter((x) => !q || x.label.toLowerCase().includes(q.toLowerCase()))]).filter(([, rows]) => rows.length);
   useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); set({ overlay: null }); return true; } if (e.key === "Enter" && groups.length) { e.preventDefault(); groups[0][1][0].run(); return true; } return false; });
   return html`<${Modal} title="Search" onClose=${() => set({ overlay: null })}>
     <label class="msearch on">${G.search}<input ref=${field} type="search" enterkeyhint="go" placeholder="Sessions and actions" value=${q} onInput=${(e) => setQ(e.target.value)} />${q ? html`<button class="clr" aria-label="Clear" onClick=${(e) => { e.preventDefault(); setQ(""); field.current.focus(); }}>×</button>` : null}</label>
@@ -1658,8 +1734,12 @@ function App() {
     S.sessions.forEach((s) => { S.prev[s.id] = s.status; });
     const r = restored();
     if (r) Object.assign(S, { sel: r.sel || {}, res: r.res || {}, closed: r.closed, drafts: r.drafts || {}, shown: r.shown || {}, restore: r });
-    const want = r?.cur || location.hash.slice(1), o = ordered();
+    const want = r?.cur || location.hash.slice(1), o = ordered(), tapped = location.hash === "#needs";
     go(S.sessions.find((s) => s.id === want)?.id || S.sessions.find((s) => s.status === "input" && !s.closed)?.id || [...o].sort((a, b) => b.s.updated.localeCompare(a.s.updated))[0]?.s.id, false);
+    // a tapped notification: an open tab gets a message from the service worker, a new one starts at /#needs
+    if (tapped) needs();
+    navigator.serviceWorker?.addEventListener("message", (e) => e.data === "needs" && needs());
+    pushSync();
     connect();
     const rooms = () => api.get("/api/collab").then((c) => set({ collab: c })).catch(() => {});
     rooms();

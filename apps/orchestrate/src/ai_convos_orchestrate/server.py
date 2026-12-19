@@ -10,13 +10,13 @@ from pathlib import Path
 from . import store, runtime, channels, overview, transcripts
 
 WEB = Path(__file__).with_name("web")
-STATIC = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/vendor/preact-htm.js": "vendor/preact-htm.js", "/vendor/qrcode.js": "vendor/qrcode.js"}
-TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
+STATIC = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/vendor/preact-htm.js": "vendor/preact-htm.js", "/vendor/qrcode.js": "vendor/qrcode.js", "/sw.js": "sw.js", "/manifest.webmanifest": "manifest.webmanifest", **{f"/icon-{n}.png": f"icon-{n}.png" for n in (180, 192, 512)}}
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json", ".png": "image/png"}
 SAFE_INLINE = re.compile(r"^(image/(png|jpeg|gif|webp|avif)|application/pdf|text/plain|text/markdown|text/html|application/json|video/(mp4|webm|ogg|quicktime)|audio/mpeg)$")
 # an agent's HTML page runs its own scripts (tooltips, tables) in an opaque origin: no cookie, no API, no other result
 PAGE = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
 BODY_LIMIT = 96 << 20  # comment images travel base64-encoded in the request
-SERVER = dict(token=None, port=None, boot=secrets.token_hex(4), lan=None, lan_ip=None, lan_on=False, lan_token=None, lan_error=None, devices={}, seen={}, live=collections.Counter(), fingerprint=None)
+SERVER = dict(token=None, port=None, boot=secrets.token_hex(4), lan=None, lan_ip=None, lan_on=False, lan_token=None, lan_error=None, devices={}, seen={}, live=collections.Counter(), shown=set(), fingerprint=None)
 
 def info_path(): return store.root()/"server.json"
 
@@ -44,32 +44,48 @@ def pair(ua, ip):
     net_save({**s, "devices": {**s["devices"], did: dict(hash=digest(secret), name=device_name(ua), ip=ip, paired=store.now())}})
     return f"{did}.{secret}"
 
+PRIVATE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 def tls_context(ip):
-    """HTTPS for the LAN: a self-signed certificate for this address (ECDSA P-256, SHA-256, serverAuth, 397 days, as iOS demands),
-    made once per address and renewed a month before it ends. Phones warn about it once; the IDE shows its fingerprint to check."""
+    """HTTPS for the LAN: a certificate for this address (ECDSA P-256, SHA-256, serverAuth, 397 days, as iOS demands), made once per
+    address and renewed a month before it ends. This computer's own small CA signs it: a phone warns once, or trusts it for good once
+    the CA is installed there, which Web Push needs (a browser refuses a service worker behind a certificate warning). The CA may
+    vouch for private addresses only, so its key can never stand in for a real website. The IDE shows the fingerprint to check."""
     import datetime, ssl
     from cryptography import x509
     from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     tls, now = store.root()/"tls", datetime.datetime.now(datetime.timezone.utc)
+    def make(name, issuer, key, sign, days, *extensions):
+        b = x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])).issuer_name(issuer).public_key(key.public_key()).serial_number(x509.random_serial_number())
+        b = b.not_valid_before(now - datetime.timedelta(minutes=5)).not_valid_after(now + datetime.timedelta(days=days)).add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        for ext, critical in extensions: b = b.add_extension(ext, critical=critical)
+        return b.sign(sign, hashes.SHA256())
+    def save(stem, key, cert):
+        store.core.secure_dir(tls)
+        (tls/f"{stem}key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        os.chmod(tls/f"{stem}key.pem", 0o600)
+        (tls/f"{stem}cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    usage = lambda ca: x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False, data_encipherment=False, key_agreement=False, key_cert_sign=ca, crl_sign=ca, encipher_only=False, decipher_only=False)
+    try: ca, ca_key = x509.load_pem_x509_certificate((tls/"ca-cert.pem").read_bytes()), serialization.load_pem_private_key((tls/"ca-key.pem").read_bytes(), None)
+    except (OSError, ValueError): ca = None
+    if not ca:
+        ca_key = ec.generate_private_key(ec.SECP256R1())
+        ca = make("Convos Orchestrate local CA", x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Convos Orchestrate local CA")]), ca_key, ca_key, 3650, (x509.BasicConstraints(ca=True, path_length=0), True), (usage(True), True),
+                  (x509.NameConstraints(permitted_subtrees=[x509.IPAddress(ipaddress.ip_network(n)) for n in PRIVATE], excluded_subtrees=None), True))
+        save("ca-", ca_key, ca)
     try: cert = x509.load_pem_x509_certificate((tls/"cert.pem").read_bytes())
     except (OSError, ValueError): cert = None
-    if not cert or ipaddress.ip_address(ip) not in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.IPAddress) or cert.not_valid_after_utc - now < datetime.timedelta(days=30):
-        key, name = ec.generate_private_key(ec.SECP256R1()), x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Convos Orchestrate {ip}")])
-        usage = x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False, data_encipherment=False, key_agreement=False, key_cert_sign=False, crl_sign=False, encipher_only=False, decipher_only=False)
-        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number())
-                .not_valid_before(now - datetime.timedelta(minutes=5)).not_valid_after(now + datetime.timedelta(days=397))
-                .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(ip))]), critical=False).add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-                .add_extension(usage, critical=True).add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False).sign(key, hashes.SHA256()))
-        store.core.secure_dir(tls)
-        (tls/"key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-        os.chmod(tls/"key.pem", 0o600)
-        (tls/"cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    if not cert or cert.issuer != ca.subject or cert.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier).value.key_identifier != ca.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest \
+            or ipaddress.ip_address(ip) not in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.IPAddress) or cert.not_valid_after_utc - now < datetime.timedelta(days=30):
+        key = ec.generate_private_key(ec.SECP256R1())
+        cert = make(f"Convos Orchestrate {ip}", ca.subject, key, ca_key, 397, (x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(ip))]), False), (x509.BasicConstraints(ca=False, path_length=None), True), (usage(False), True),
+                    (x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False), (x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), False))
+        save("", key, cert)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(tls/"cert.pem", tls/"key.pem")
-    SERVER["fingerprint"] = cert.fingerprint(hashes.SHA256()).hex(":").upper()
+    SERVER.update(fingerprint=cert.fingerprint(hashes.SHA256()).hex(":").upper(), ca=ca.public_bytes(serialization.Encoding.DER), ca_fingerprint=ca.fingerprint(hashes.SHA256()).hex(":").upper())
     return ctx
 
 def lan_address():
@@ -104,7 +120,7 @@ def network(local, device=None):
     """The network setting as the IDE shows it. Only this computer's own tabs get the pairing link and the devices, never the LAN."""
     on, ip, port, now = SERVER["lan_on"], SERVER["lan_ip"], SERVER["port"], time.time()
     devices = [dict(id=did, name=d["name"], ip=SERVER["seen"].get(did, (0, d["ip"]))[1], paired=d["paired"], seen=SERVER["seen"].get(did, (None,))[0], live=SERVER["live"][did]) for did, d in SERVER["devices"].items()]
-    return dict(lan=on, ip=ip, port=port, client="local" if local else "lan", error=SERVER["lan_error"], secure=True) | ({"device": {k: SERVER["devices"][device][k] for k in ("name", "paired")}} if device in SERVER["devices"] else {}) | (dict(url=ip and f"https://{ip}:{port}/?t={SERVER['lan_token']}", fingerprint=ip and SERVER["fingerprint"], devices=sorted(devices, key=lambda d: d["paired"]), tabs=SERVER["live"]["local"], now=now) if local else {})
+    return dict(lan=on, ip=ip, port=port, client="local" if local else "lan", error=SERVER["lan_error"], secure=True, ca=SERVER.get("ca_fingerprint")) | ({"device": {k: SERVER["devices"][device][k] for k in ("name", "paired")}} if device in SERVER["devices"] else {}) | (dict(url=ip and f"https://{ip}:{port}/?t={SERVER['lan_token']}", fingerprint=ip and SERVER["fingerprint"], devices=sorted(devices, key=lambda d: d["paired"]), tabs=SERVER["live"]["local"], now=now) if local else {})
 
 def set_network(body):
     """Turn the LAN on or off, make a new pairing link, or disconnect one device or all (which also makes a new link)."""
@@ -112,6 +128,67 @@ def set_network(body):
     devices = {} if off == "all" else {k: v for k, v in s["devices"].items() if k != off}
     net_save(dict(lan=bool(body.get("lan", s["lan"])), token=secrets.token_urlsafe(24) if body.get("rotate") or off == "all" or not s["token"] else s["token"], devices=devices))
     lan_listen()
+
+# phone notifications: Web Push (RFC 8030) signed with this server's VAPID key (RFC 8292). A push carries only the word "needs",
+# encrypted for the subscribing browser (RFC 8291): Firefox for Android drops a push without a body, and the push service (FCM for
+# Chrome, Mozilla's for Firefox) reads nothing. It wakes the service worker, which shows "Something needs you" and opens /#needs.
+# Each subscription belongs to the device that made it, and is dropped once that device is disconnected.
+def b64u(data): return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+PUSH_LOCK, JWTS = threading.RLock(), {}  # audience -> (token, made): Apple asks for a new token at most once an hour
+def push_state():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    with PUSH_LOCK:  # the key is saved the moment it is made: every subscription is bound to it
+        try: p = json.loads((store.root()/"push.json").read_text())
+        except (OSError, ValueError): push_save(p := dict(key=ec.generate_private_key(ec.SECP256R1()).private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode(), subs={}))
+    key = serialization.load_pem_private_key(p["key"].encode(), None)
+    return p, key, b64u(key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint))
+
+def push_save(p):
+    store.core.atomic_json(store.root()/"push.json", p)
+    os.chmod(store.root()/"push.json", 0o600)
+
+def subscribe(device, body):
+    if urllib.parse.urlparse(endpoint := body["endpoint"]).scheme != "https": raise ValueError("A push endpoint is an https URL")
+    with PUSH_LOCK:
+        p, _, _ = push_state()
+        push_save({**p, "subs": {**{k: v for k, v in p["subs"].items() if k != endpoint}, **({endpoint: dict(device=device, at=store.now(), keys=body.get("keys"))} if body.get("on") else {})}})
+
+def seal(keys, text):
+    """RFC 8291 aes128gcm: one record for the browser's key (p256dh) and secret (auth), from a fresh key pair and salt."""
+    from cryptography.hazmat.primitives import hashes, hmac as mac, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    d = lambda v: base64.urlsafe_b64decode(v + "=" * (-len(v) % 4))
+    h = lambda key, data: (m := mac.HMAC(key, hashes.SHA256()), m.update(data), m.finalize())[-1]
+    ua, eph, salt = d(keys["p256dh"]), ec.generate_private_key(ec.SECP256R1()), os.urandom(16)
+    me = eph.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    ikm = h(h(d(keys["auth"]), eph.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua))), b"WebPush: info\0" + ua + me + b"\1")
+    prk = h(salt, ikm)
+    return salt + (4096).to_bytes(4, "big") + bytes([len(me)]) + me + AESGCM(h(prk, b"Content-Encoding: aes128gcm\0\1")[:16]).encrypt(h(prk, b"Content-Encoding: nonce\0\1")[:12], text.encode() + b"\2", None)
+
+def push_all(device=None):
+    """Wake every subscribed browser of a device that is still allowed in (or only those of one device, for a test). A gone
+    subscription (404, 410) is forgotten."""
+    import urllib.request
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+    with PUSH_LOCK:
+        p, key, pub = push_state()
+        subs, gone = {k: v for k, v in p["subs"].items() if v["device"] == "local" or v["device"] in SERVER["devices"]}, set()
+        # a device showing orchestrate right now has the question on screen (and its toast): it gets no push, except a test
+        for endpoint in [k for k, v in subs.items() if (v["device"] == device if device else v["device"] not in {who for who, _ in SERVER["shown"]})]:
+            aud = "{0.scheme}://{0.netloc}".format(urllib.parse.urlparse(endpoint))
+            if time.time() - JWTS.get((aud, pub), ("", 0))[1] > 3600:
+                claims = f"{b64u(json.dumps(dict(typ='JWT', alg='ES256')).encode())}.{b64u(json.dumps(dict(aud=aud, exp=int(time.time())+43200, sub='https://github.com/RobertBiehl/convos')).encode())}"
+                r, s = utils.decode_dss_signature(key.sign(claims.encode(), ec.ECDSA(hashes.SHA256())))
+                JWTS[aud, pub] = (f"{claims}.{b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}", time.time())
+            keys = subs[endpoint].get("keys")
+            req = urllib.request.Request(endpoint, seal(keys, "needs") if keys else b"", {"Authorization": f"vapid t={JWTS[aud, pub][0]}, k={pub}", "TTL": "3600", "Urgency": "high", **({"Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream"} if keys else {})}, method="POST")
+            try: (urllib.request.urlopen(req, timeout=15).close(), print(f"orchestrate: push sent to {SERVER['devices'].get(subs[endpoint]['device'], {}).get('name', subs[endpoint]['device'])}", file=sys.stderr))
+            except urllib.error.HTTPError as error: (gone.add(endpoint) if error.code in (404, 410) else print(f"orchestrate: push failed: {error.code} {error.read()[:200]!r}", file=sys.stderr))
+            except OSError as error: print(f"orchestrate: push failed: {error}", file=sys.stderr)
+        if subs.keys() - gone != p["subs"].keys(): push_save({**p, "subs": {k: v for k, v in subs.items() if k not in gone}})
 
 def version():
     """Changes when the server restarts or the web app's files change and have settled for 2s: open tabs reload in place, never mid-edit."""
@@ -331,11 +408,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/convos": return self.send(200, overview.overview(query.get("fresh") == "1"))
         if path == "/api/codex/resets": return self.send(200, runtime.codex_resets())
         if path == "/api/network": return self.send(200, network(not self.lan, self.lan and self.device()))
+        if path == "/api/push": return self.send(200, dict(key=push_state()[2]))
+        if path == "/ca.crt": return self.send(200, SERVER["ca"], "application/x-x509-ca-cert", [("Content-Disposition", 'attachment; filename="orchestrate-ca.crt"')]) if SERVER.get("ca") else self.send(404, {"error": "Turn on LAN first"})
         if path == "/api/usage": return self.send(200, transcripts.usage())
-        if path == "/api/stream": return self.stream()
+        if path == "/api/stream": return self.stream(query.get("tab"))
         self.send(404, {"error": "not found"})
 
-    def stream(self):
+    def stream(self, tab):
         self.send_response(200)
         for k, v in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"), ("Connection", "keep-alive")): self.send_header(k, v)
         self.end_headers()
@@ -343,7 +422,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         who = self.device() if self.lan else "local"
         SERVER["live"][who] += 1
         try: self.events()
-        finally: SERVER["live"][who] -= 1
+        finally: (SERVER["live"].subtract([who]), SERVER["shown"].discard((who, tab)))
 
     def events(self):
         seen, metas, beat, current, tick, spend = {}, {}, time.monotonic(), None, 0, None
@@ -382,6 +461,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/convos/sync": return self.send(200, overview.start_sync(bool(body.get("local_only"))))
             # who may reach this server is decided at the computer, never from the network it would open to
             if path == "/api/network": return self.send(403, {"error": "Change the network setting on the computer itself"}) if self.lan else (set_network(body), self.send(200, network(True)))[1]
+            # a test push to this device only, after a few seconds, so the user can leave the page before it arrives
+            if path == "/api/push" and "report" in body: return (print(f"orchestrate: push on {SERVER['devices'].get(self.device(), {}).get('name', 'this computer')}: {str(body['report'])[:160]}", file=sys.stderr), self.send(200, dict(ok=True)))[1]
+            # each tab says whether it is on screen, so a device looking at orchestrate is not woken by a push
+            if path == "/api/push" and "visible" in body: return ((SERVER["shown"].add if body["visible"] else SERVER["shown"].discard)((self.device() if self.lan else "local", str(body["tab"]))), self.send(200, dict(ok=True)))[1]
+            if path == "/api/push" and body.get("test"): return (threading.Timer(6, push_all, [self.device() if self.lan else "local"]).start(), self.send(200, dict(ok=True)))[1]
+            if path == "/api/push": return (subscribe(self.device() if self.lan else "local", body), self.send(200, dict(ok=True)))[1]
             if path == "/api/seen":
                 store.mark_seen(body["session"], [i for i in body["items"] if i in store.load(body["session"])["items"]])
                 return self.send(200, dict(ok=True))
@@ -463,6 +548,7 @@ def retry_delivery(sid, s):
 def pump():
     """Retry delivery to joined sessions, tell parents about their children, and keep managed runtime truthful."""
     last, recover_at, net_at = {sid: store.status(s) for sid in store.session_ids() if (s := store.peek(sid))}, 0, 0
+    asked = {(sid, a["id"]) for sid in store.session_ids() if (s := store.peek(sid)) for a in store.open_asks(s)}
     while True:
         # the LAN listener follows this computer's address: a new Wi-Fi or DHCP lease moves it, losing the network stops it
         if time.monotonic() >= net_at: (net_at := time.monotonic()+15, lan_listen())
@@ -480,6 +566,10 @@ def pump():
         runtime.once("reconcile", runtime.reconcile)
         runtime.stuck()
         time.sleep(3)
+        # a new question or request for the user wakes their phones; one already open never does again
+        now_asked = {(sid, a["id"]) for sid in store.session_ids() if (s := store.peek(sid)) and not s["closed"] for a in store.open_asks(s)}
+        if now_asked - asked: background(push_all)
+        asked = now_asked
         for sid in store.session_ids():
             s = store.peek(sid)
             if s and (state := store.status(s)) != last.get(sid):

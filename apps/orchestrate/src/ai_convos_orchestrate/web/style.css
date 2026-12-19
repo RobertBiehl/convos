@@ -759,11 +759,20 @@ button.li:active { background: var(--accent-bg); }
 .li .v svg { width: 13px; height: 13px; }
 .li.danger, .li.danger > svg { color: var(--failed); }
 .li.warn > svg { color: var(--input); }
+.settings .switch[aria-checked=true] { background: var(--done); }
+.settings .switch[aria-checked=true] span { transform: translateX(14px); }
 .settings .seg { display: inline-flex; background: var(--hover); border-radius: 8px; padding: 2px; }
 .settings .seg button { padding: 4px 10px; border-radius: 6px; color: var(--dim); font-size: 12.5px; }
 .settings .seg button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
 .settings .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--blocked); display: inline-block; }
 .settings .dot.on { background: var(--done); }
+.settings .err { color: var(--blocked); font-size: 12.5px; margin: 8px 4px 0; }
+.settings .setup { margin-top: 10px; background: color-mix(in srgb, var(--input) 7%, var(--panel)); border-color: color-mix(in srgb, var(--input) 35%, var(--line)); }
+.settings .setup .li { align-items: flex-start; }
+.settings .setup .li > svg { color: var(--input); margin-top: 2px; }
+.settings .setup ol { margin: 6px 0; padding-left: 20px; font-size: 13px; line-height: 1.5; }
+.settings code.fp { word-break: break-all; font-size: 10.5px; }
+.settings .linkbtn { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
 .scrim:has(> .msheet) { place-items: end stretch; }
 .modal.msheet { height: auto; max-height: 88dvh; overflow-y: auto; overscroll-behavior: contain; padding: 0 12px calc(14px + env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; border-top: 1px solid var(--line2); animation: sheet .26s var(--ease); }
 .msheet .grab { width: 36px; height: 4px; border-radius: 4px; background: var(--line2); margin: 8px auto 6px; }
@@ -811,3 +820,6 @@ button.li:active { background: var(--accent-bg); }
 /* a page opened from the phone's menu (or from Settings) leads back with a chip, like the top bar's back chip */
 .modal header .mback { display: inline-flex; align-items: center; gap: 3px; height: 30px; margin-right: 10px; padding: 0 11px 0 6px; border-radius: 99px; background: var(--accent-bg); color: var(--accent); font-size: 13.5px; font-weight: 600; vertical-align: middle; }
 .modal header .mback svg { width: 16px; height: 16px; }
+.settings .setup li { margin: 3px 0; }
+.settings .li .v .open svg { transform: rotate(90deg); }
+.settings .li .v span { display: inline-flex; }

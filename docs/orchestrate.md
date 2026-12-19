@@ -372,11 +372,14 @@ is a private one. The address is shown next to the switch, with the number of de
 Clicking it opens **Phones and tablets**: a QR code with the pairing link, the certificate
 fingerprint, and the connected devices.
 
-- **HTTPS.** The LAN listener speaks only HTTPS, with a self-signed certificate this computer makes
-  for its address. It is ECDSA P-256 with SHA-256, `serverAuth`, and valid for 397 days, so iOS accepts
-  it. The certificate is renewed a month before it ends, and replaced when the address changes. A
-  phone warns about it once: check the SHA-256 fingerprint shown in the dialog, then continue. The key
-  is kept in `~/.convos/orchestrate/tls/` (mode 600).
+- **HTTPS.** The LAN listener speaks only HTTPS, with a certificate this computer makes for its
+  address. It is ECDSA P-256 with SHA-256, `serverAuth`, and valid for 397 days, so iOS accepts it. The
+  certificate is renewed a month before it ends, and replaced when the address changes. This computer's
+  own small CA signs it (10 years, name-constrained to the private ranges 10/8, 172.16/12 and
+  192.168/16, so it can never vouch for a real website). A phone warns about it once: check the SHA-256
+  fingerprint shown in the dialog, then continue. Or install the CA on the phone once (see
+  notifications below), and the warning is gone for good. The keys are kept in
+  `~/.convos/orchestrate/tls/` (mode 600).
 - **Pairing.** The link only pairs. Each device that opens it gets a key of its own as a
   `Secure; HttpOnly; SameSite=Strict` cookie, valid for a year, and the server keeps only its hash.
   **New link** retires the QR code but keeps paired devices.
@@ -390,6 +393,40 @@ fingerprint, and the connected devices.
   survive restarts. The listener follows the address within 15 seconds when it changes; a phone then
   needs the new link.
 - Anyone who gets the link can pair while LAN is on. Switch back to Localhost when you are done.
+- **Notifications.** **Settings** (in the phone's menu, or the command palette) switches Web Push on for
+  that browser. The server then sends a push whenever a new
+  question or request appears in any open session, and none for one that is already open. **Send a test** sends
+  one to this device after 6 seconds. A push carries only the word `needs`, encrypted for the subscribing
+  browser (RFC 8291, aes128gcm), so the browser's push service (Google FCM for Chrome, Mozilla for
+  Firefox) learns only that a push happened. It can't be empty: Firefox for Android drops a push without
+  an encrypted body. The service worker (`/sw.js`) shows "Something needs you" for every push it gets
+  (Safari revokes the permission of a site whose push shows nothing), and lets a newer one replace an older
+  one; the server sends none to a device that shows orchestrate on screen (below). Tapping it brings an open tab
+  forward, or opens `/#needs`. Either way it goes to the open question of the session that most recently
+  needed you. The worker reports what became of each push to the server log (`push on DEVICE: shown`,
+  or why not). Pushes are signed with this server's VAPID key (RFC 8292), kept with the subscriptions in
+  `~/.convos/orchestrate/push.json` (mode 600). A subscription belongs to the device that made it and
+  is dropped when that device is disconnected, or when the push service reports it gone. Chrome and Firefox run a
+  service worker only behind a certificate they trust, so there the phone first installs the CA once (`/ca.crt`,
+  paired devices only); Safari on an iPhone also runs it after the user accepted the certificate warning, and
+  then needs no CA. Settings detects the system and lists only the steps still missing (the certificate steps
+  only once the worker failed to register):
+  - **Android:** download the certificate, then Settings → Security → Encryption & credentials → Install a
+    certificate → CA certificate.
+  - **iPhone / iPad (iOS 16.4+):** the CA is optional (it only drops Safari's warning), so Settings offers it
+    under Connection → **Certificate**, and lists it among the required steps only if the worker fails: download
+    the certificate in Safari and allow the profile, install it (Settings → Profile Downloaded, or General → VPN
+    & Device Management), and turn on full trust under Settings → General → About → Certificate Trust
+    Settings. Then Safari's Share → **Add to Home Screen**: iOS offers web push only to a Home Screen web
+    app (`/manifest.webmanifest`, standalone, with icons), and since iOS 17.2 that app keeps the pairing cookie.
+    The Home Screen icon is embedded in the page as a data URI: iOS fetches a linked icon apart from Safari,
+    without the accepted certificate warning, and would fall back to a letter.
+    Switching on calls `subscribe` first thing in the tap, as Safari requires.
+
+  The server reuses its VAPID token for up to an hour per push service, as Apple asks. Tested with Firefox on
+  Android, Safari on an iPhone (Home Screen app, certificate warning accepted, no CA installed) and Chrome on a computer. A device that
+  shows orchestrate on screen gets no push: each tab reports whether it is visible, and the server skips that
+  device (a test push still goes out).
 
 On a narrow screen the IDE shows one pane at a time: sessions, a session's board, then a row or the
 session chat. The back arrow and the browser's back gesture step out, and a preview or dialog closes
@@ -403,5 +440,6 @@ by its handle closes it, and the page behind stays put. One tap on its search fi
 the same lists, grouped as sessions (with what each is doing), the open session's actions and orchestrate's pages,
 filtered as you type (Enter opens the first hit). The desktop command palette, with its shortcuts and desktop-only
 commands, stays on the desktop. Pages opened from the menu (Search, Usage, the Convos archive, Settings) are sheets
-too, with a **‹ Menu** chip back; one opened from Search or Settings leads back there. **Settings** holds the theme (Auto / Light / Dark) and the connection: the address and this device on a
-phone, or the way to **Phones and tablets** on the computer.
+too, with a **‹ Menu** chip back; one opened from Search or Settings leads back there. **Settings** holds the
+notification switch and test, the theme (Auto / Light / Dark), and the connection: the address, this device,
+and whether it trusts the certificate (with the one-time setup when it does not).
