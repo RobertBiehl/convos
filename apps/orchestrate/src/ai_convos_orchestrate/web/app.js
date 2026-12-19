@@ -1566,11 +1566,18 @@ async function setPush(on) {
   } catch (e) { set({ pushErr: e.name === "NotAllowedError" ? `Notifications are blocked for Orchestrate: allow them in ${IOS ? "Settings → Notifications → Orchestrate" : "the browser's site settings"}, then try again.` : e.message || String(e) }); }
 }
 // what is still missing before this device can switch notifications on, as steps for its own system
+// installing this computer's CA: required where the browser runs the service worker only behind a trusted certificate (Android,
+// Chrome, Firefox), optional on an iPhone, whose Safari also runs it once its warning is accepted; there it only drops that warning
+function certSteps() {
+  const ca = html`<a href="/ca.crt" download="orchestrate-ca.crt">Download the certificate</a>`;
+  return IOS ? [html`In Safari (not the Home Screen app): ${ca} and tap <b>Allow</b>`, html`Settings → <b>Profile Downloaded</b> at the top (or General → VPN & Device Management → <b>Convos Orchestrate local CA</b>) → <b>Install</b>, with your passcode`,
+    html`Settings → General → About → <b>Certificate Trust Settings</b> → turn on <b>Convos Orchestrate local CA</b>`, "Open Orchestrate again: Safari no longer warns"]
+    : [ca, html`${ANDROID ? "Android" : "This device"}: ${ANDROID ? html`Settings → Security → Encryption & credentials → Install a certificate → <b>CA certificate</b> (search Settings for "CA certificate")` : "add it to the system's trusted certificates"}`, "Close this tab and open Orchestrate again: the browser no longer warns"];
+}
 function setupSteps() {
-  const lan = S.net?.client === "lan", ca = html`<a href="/ca.crt" download="orchestrate-ca.crt">Download the certificate</a>`, out = [];
+  const lan = S.net?.client === "lan", out = [];
   if (IOS && IOSV && IOSV < 16.4) return [html`Notifications need iOS 16.4 or newer; this one runs ${IOSV}. Update in Settings → General → Software Update.`];
-  if (lan && S.swOk === false) out.push(...(IOS ? [html`${ca} and tap <b>Allow</b>`, html`Settings → General → VPN & Device Management → <b>Convos Orchestrate local CA</b> → Install`, html`Settings → General → About → Certificate Trust Settings → turn on <b>Convos Orchestrate local CA</b>`, "Close Orchestrate and open it again: Safari no longer warns"]
-    : [ca, html`${ANDROID ? "Android" : "This device"}: ${ANDROID ? html`Settings → Security → Encryption & credentials → Install a certificate → <b>CA certificate</b> (search Settings for "CA certificate")` : "add it to the system's trusted certificates"}`, "Close this tab and open Orchestrate again: the browser no longer warns"]));
+  if (lan && S.swOk === false) out.push(...certSteps());
   if (IOS && !HOME) out.push(html`In Safari: Share → <b>Add to Home Screen</b>`, html`Open Orchestrate from its Home Screen icon, then come back to Settings${IOSV && IOSV < 17.2 ? " (before iOS 17.2 the Home Screen app is not signed in: pair it again from the computer's QR code)" : ""}`);
   return out;
 }
@@ -1581,6 +1588,7 @@ const Li = ({ icon, label, sub, right, run, cls = "" }) => html`<${run ? "button
 function Settings() {
   const close = () => set({ overlay: null }), n = S.net, lan = n?.client === "lan", [busy, setBusy] = useState(false), flip = () => { setBusy(true); setPush(!S.push).finally(() => setBusy(false)); };
   const theme = document.documentElement.dataset.theme || "auto", certBad = lan && S.swOk === false, rel = (t) => t ? `${ago(t)} ago` : "", steps = setupSteps();
+  const [certOpen, setCertOpen] = useState(false), optional = lan && IOS && S.swOk;  // an iPhone may skip the CA: the row offers it
   useKeys((e) => { if (e.key === "Escape") { e.preventDefault(); close(); return true; } return false; });
   return html`<${Modal} title="Settings" onClose=${close}><div class="mbody settings">
     <h5>Notifications</h5>
@@ -1600,10 +1608,14 @@ function Settings() {
     <div class="list">${lan ? html`
       <${Li} icon="lock" label="Home network · encrypted" sub=${`${n.ip}:${n.port} · ${S.conn ? "live" : "reconnecting…"}`} right=${html`<span class="dot ${S.conn ? "on" : ""}" />`} />
       ${n.device ? html`<${Li} icon="device" label="This device" sub=${`${n.device.name} · paired ${rel(n.device.paired)}`} />` : null}
-      <${Li} icon="cert" label="Certificate" sub=${!SW ? "" : S.swOk ? "Trusted on this device" : certBad ? "Not trusted yet: the browser warns" : "Checking…"} right=${S.swOk ? "✓" : null} cls=${certBad ? "warn" : ""} />`
+      <${Li} icon="cert" label="Certificate" sub=${!SW ? "" : optional ? "Accepted in Safari · install it to drop the warning (optional)" : S.swOk ? "Trusted on this device" : certBad ? "Not trusted yet: the browser warns" : "Checking…"}
+        right=${optional ? html`<span class=${certOpen ? "open" : ""}>${G.chev}</span>` : S.swOk ? "✓" : null} cls=${certBad ? "warn" : ""} run=${optional ? () => setCertOpen(!certOpen) : null} />`
       : html`<${Li} icon="lock" label="This computer" sub=${n?.lan ? `Also on the home network at ${n.ip}:${n.port}` : "Localhost only"} />
       <${Li} icon="device" label="Phones and tablets" sub="Pair a phone, see and disconnect devices" right=${G.chev} run=${() => set({ overlay: { kind: "phone", from: S.overlay } })} />`}
     </div>
+    ${optional && certOpen ? html`<div class="list setup"><div class="li">${G.cert}<span class="lt">Trust this computer's certificate on this iPhone
+      <ol>${certSteps().map((x) => html`<li>${x}</li>`)}</ol>
+      <small>Optional: notifications and the Home Screen icon work without it. The certificate can vouch only for home-network addresses, never for a website. Fingerprint: <code class="fp">${n?.ca}</code></small></span></div></div>` : null}
   </div><//>`;
 }
 // the phone's menu, a sheet over the page: the frequent actions as tiles, then this session's actions, then the rest and Settings

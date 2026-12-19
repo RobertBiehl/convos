@@ -413,9 +413,11 @@ fingerprint, and the connected devices.
   only once the worker failed to register):
   - **Android:** download the certificate, then Settings → Security → Encryption & credentials → Install a
     certificate → CA certificate.
-  - **iPhone / iPad (iOS 16.4+):** if the worker fails, download the certificate and allow the profile, install
-    it under Settings → General → VPN & Device Management, and turn on full trust under Settings → General →
-    About → Certificate Trust Settings. Then Safari's Share → **Add to Home Screen**: iOS offers web push only to a Home Screen web
+  - **iPhone / iPad (iOS 16.4+):** the CA is optional (it only drops Safari's warning), so Settings offers it
+    under Connection → **Certificate**, and lists it among the required steps only if the worker fails: download
+    the certificate in Safari and allow the profile, install it (Settings → Profile Downloaded, or General → VPN
+    & Device Management), and turn on full trust under Settings → General → About → Certificate Trust
+    Settings. Then Safari's Share → **Add to Home Screen**: iOS offers web push only to a Home Screen web
     app (`/manifest.webmanifest`, standalone, with icons), and since iOS 17.2 that app keeps the pairing cookie.
     The Home Screen icon is embedded in the page as a data URI: iOS fetches a linked icon apart from Safari,
     without the accepted certificate warning, and would fall back to a letter.
