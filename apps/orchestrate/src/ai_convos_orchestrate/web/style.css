@@ -481,7 +481,7 @@ button.badge { cursor: pointer; }
 .ctable summary { cursor: pointer; color: var(--faint); font-size: 11px; margin-top: 2px; } .ctable table { font-size: 11px; }
 
 /* overlays */
-.scrim { position: fixed; inset: 0; background: rgba(5,7,10,.55); backdrop-filter: blur(3px); z-index: 50; display: grid; place-items: start center; padding-top: 9vh; animation: fade .18s ease; }
+.scrim { position: fixed; inset: 0; background: rgba(5,7,10,.6); z-index: 50; display: grid; place-items: start center; padding-top: 9vh; animation: fade .18s ease; }
 .modal { width: min(680px, 94vw); background: var(--raise); border: 1px solid var(--line2); border-radius: 14px; box-shadow: 0 30px 80px rgba(0,0,0,.45); animation: modal .3s var(--spring); overflow: hidden; }
 .modal header { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); font-weight: 650; font-size: 14px; }
 .modal header .grow { flex: 1; }
@@ -532,7 +532,7 @@ button.badge { cursor: pointer; }
 .picker button:hover, .picker button.on { background: var(--hover); }
 .picker button .grow { flex: 1; text-align: left; }
 
-.lightbox { position: fixed; inset: 0; z-index: 60; background: rgba(8,10,14,.96); backdrop-filter: blur(8px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); animation: fade .16s ease; }
+.lightbox { position: fixed; inset: 0; z-index: 60; background: rgb(8,10,14); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); animation: fade .16s ease; }
 .lightbox .ttl { min-width: 0; }
 .lightbox .ttl .t1 { font: 600 16px/1.3 var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lightbox .ttl .t2 { margin-top: 2px; font-size: 12px; color: #9aa1ad; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -562,7 +562,7 @@ button.badge { cursor: pointer; }
 .rchip .vthumb { width: 34px; height: 20px; flex: none; border-radius: 4px; overflow: hidden; }
 .rchip .vthumb svg { width: 13px; height: 13px; margin: 0; }
 .viewer .vload { position: absolute; inset: 0; display: grid; place-items: center; color: #9aa1ad; font-size: 13px; }
-.viewer .zoomlbl { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 10px; align-items: center; padding: 4px 9px; border-radius: 8px; background: rgba(8,10,14,.72); color: #e7e9ee; font: 600 11.5px var(--sans); backdrop-filter: blur(6px); pointer-events: none; }
+.viewer .zoomlbl { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 10px; align-items: center; padding: 4px 9px; border-radius: 8px; background: rgba(8,10,14,.72); color: #e7e9ee; font: 600 11.5px var(--sans);  pointer-events: none; }
 .viewer .zoomlbl span { color: #9aa1ad; font-weight: 400; display: inline-flex; gap: 4px; align-items: center; }
 .viewer .zoomlbl kbd { color: #c7ccd6; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.18); box-shadow: none; }
 .viewer .mini { position: absolute; right: 10px; bottom: 10px; border: 1px solid rgba(255,255,255,.28); border-radius: 6px; overflow: hidden; background: #000; box-shadow: 0 8px 24px rgba(0,0,0,.5); cursor: crosshair; animation: rise .2s var(--ease); }
