@@ -488,10 +488,10 @@ function connect() {
   es.addEventListener("settings", (e) => set({ settings: JSON.parse(e.data) }));
   es.addEventListener("groups", (e) => set({ groups: JSON.parse(e.data) }));
   es.addEventListener("version", (e) => { const v = JSON.parse(e.data); if (!S.version) S.version = v; else if (v !== S.version) reloadInPlace(); });
-  // the open session reloads on every change; a board cached from earlier reloads when it fell behind (or its agent received
-  // words since), so switching back is current
+  // a board reloads when it fell behind (a new board event, or its agent received words since), the open one also when it is not
+  // loaded yet; a session event that only moves its context fill (after each of its agent's requests) updates the list alone
   es.addEventListener("usage", (e) => set({ usage: JSON.parse(e.data) }));
-  es.addEventListener("session", (e) => { const s = JSON.parse(e.data); upsert(s); if (s.id === S.cur || behind(s)) scheduleDetail(s.id); paint(); });
+  es.addEventListener("session", (e) => { const s = JSON.parse(e.data); upsert(s); if (behind(s) || (s.id === S.cur && !S.detail[s.id])) scheduleDetail(s.id); paint(); });
 }
 
 // ---------------------------------------------------------------- updates reload in place, never while you are mid-thought
@@ -1562,7 +1562,7 @@ function ImageView({ a, api }) {
     g.imageSmoothingQuality = "high";
     g.clearRect(0, 0, W, H);
     g.drawImage(pic, vis.l / s, vis.t / s, (vis.r - vis.l) / s, (vis.b - vis.t) / s, 0, 0, W, H);
-  });
+  }, [pic, s, vis && `${vis.l} ${vis.t} ${vis.r} ${vis.b}`]);  // the app repaints on every event; the image only when it moves
   const at = (e) => { const r = box.current.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   const wheel = (e) => { if (!ready) return; e.preventDefault(); if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-e.deltaY * 0.01), ...at(e)); else if (zoomed) pan(-e.deltaX, -e.deltaY); };
   // one pointer drags (when zoomed); two pinch: the scale follows the finger spread freely and the image point under the fingers'
