@@ -83,7 +83,11 @@ parent rollout named by `forked_from_id`. Messages before it are inherited copie
 they stay stored and readable, but discovery ranks only the copy in the session that
 authored it. The key is omitted when the parent rollout is not available locally,
 so nothing is hidden without that evidence. A fork without its own turn yet has a
-boundary past its last item.
+boundary past its last item. For forks archived before this key existed, the next
+sync reads the transcript once: when the child's own messages there equal the last
+messages of the archived conversation, exactly and in order, the boundary is the
+`provider_index` of the first of them. Otherwise the fork stays unmarked. No message
+is imported or changed.
 
 Discovery ranks session families. A conversation's root follows exact
 `parent_session_id` links within one source; `search` and `query` return one row per

@@ -19,6 +19,19 @@ conversation. A changed mtime in either direction triggers parsing. Hook failure
 including unavailable transcript files or parser dependencies, remain queued and
 are reported in hook progress instead of being silently discarded.
 
+## Compressed Transcripts
+
+Codex compresses older transcripts in place, from `x.jsonl` to `x.jsonl.zst`, and
+keeps their mtime. Convos treats both as one input named `x.jsonl`, so a transcript
+that was never imported is read from the compressed file. Python before 3.14 reads it
+through `backports.zstd`.
+
+Codex also renumbers the lines of those transcripts, and drops the parent history that
+older forks copied. Messages without a provider id are identified by their line number,
+so reading an imported transcript again would store its messages twice. Sync therefore
+never reads an imported transcript again once it is compressed, not after a parser
+change and not with `--full`.
+
 ## Session Files
 
 Codex stores sessions organized by date:
