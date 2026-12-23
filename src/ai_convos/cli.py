@@ -972,7 +972,7 @@ INSERT INTO fts_main_messages.docs SELECT docid,id,(SELECT count(*) FROM fts_wor
 UPDATE fts_main_messages.stats SET num_docs=(SELECT count(*) FROM fts_main_messages.docs),avgdl=(SELECT avg(len) FROM fts_main_messages.docs);
 UPDATE retrieval_state SET fts_generation={1},messages_generation={2} WHERE singleton"""
 def _fts_step(conn,batch): return conn.execute("SELECT r.fts_generation,coalesce(max(g) FILTER (n<=?),min(g)),max(g) FROM retrieval_state r,(SELECT generation g,sum(count(*)) OVER (ORDER BY generation) n FROM archive_changes WHERE kind='messages' AND generation>(SELECT fts_generation FROM retrieval_state) GROUP BY generation) WHERE r.messages_generation<>r.fts_generation AND r.fts_definition_hash=? AND EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name='fts_main_messages') GROUP BY ALL",(batch,_FTS_DEF)).fetchone()  # indexed, next and last logged generation; None: current, or not an index this build can extend
-def index_messages(pulse,batch=ROW_GROUP_ROWS):  # after an import committed: extend the index in short transactions; True while messages still wait
+def index_messages(pulse,batch=1024):  # after an import committed: extend the index in short transactions; True while messages still wait
     with _core(read_only=True,purpose="fts.plan") as conn: end,left=time.monotonic()+HOOK_DRAIN_SECONDS,bool(_fts_step(conn,batch))
     while left and time.monotonic()<end:
         with _core(purpose="fts.write") as conn:
@@ -1496,15 +1496,15 @@ def drain_hooks(embed=False, local_only=False,block=False,provenance=False,out=N
         if done or rest:
             with operation_lock(HOOK_DIR/".lock","hooks.queue"):
                 (state.update((key,snap) for _,key,snap,_ in done),atomic_json(HOOK_TAIL,tails),atomic_json(HOOK_STATE,state),[retry_hook(work) for work,_ in rest],[work.unlink(missing_ok=True) for work,*_ in done])
+        try: resume=DB_PATH.exists() and index_messages(pulse)  # also what a relay delivered
+        except Exception as error: log_parse_error("Search index pending; imports are committed",error)
         if DB_PATH.exists() and (done or provenance or previous.get("provenance_pending")):
-            try: waiting=index_messages(pulse)
-            except Exception as error: waiting=log_parse_error("Search index pending; hook imports are committed",error)
             with _core(read_only=True,purpose="hooks.provenance.plan") as conn: before=conn.execute("SELECT count(*) FROM provenance.pending").fetchone()[0]
             try:
                 if before: (pulse("capturing provenance batch"),capture_provenance(edit_ids=[],conversation_ids=[],source="hooks",strict=False))
             except Exception as error: (log_parse_error("Provenance pending; hook imports are committed",error),(provenance_error:=f"{type(error).__name__}: {error}"))
             with _core(read_only=True,purpose="hooks.provenance.progress") as conn: remaining=conn.execute("SELECT count(*) FROM provenance.pending").fetchone()[0]
-            resume=waiting or 0<remaining<before
+            resume=resume or 0<remaining<before
         pending={p:_hook_stamp(p) for p in [*HOOK_DIR.glob("*.json"),*HOOK_DIR.glob("*.work")]}
         atomic_json(HOOK_PROGRESS,dict(completed_at=time.time_ns(),processed=len(done),failed=failed,pending=len(pending),oldest=min((s[0] for s in pending.values()),default=None),attempt=attempt,failed_claims={p.stem:s for p,s in pending.items() if attempted.get(p.stem)==s},provenance_pending=remaining,provenance_error=provenance_error))
     with operation_lock(HOOK_DIR/".lock","hooks.queue"):

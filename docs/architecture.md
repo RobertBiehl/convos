@@ -133,7 +133,7 @@ last message change, the last one the index holds, and the exact FTS definition.
 After every import, hook drains and `sync` index the messages `archive_changes`
 logged since then (`index_messages`): their old documents leave the index, their
 current text enters it, and document counts and lengths are corrected, so BM25
-scores equal those of a fresh index. Each step takes whole generations, about 4,096
+scores equal those of a fresh index. Each step takes whole generations, about 1,024
 messages, in its own short transaction after the import committed, so an indexing
 failure never touches imported conversations. A backlog continues in the next
 background drain. A stale index is never queried as current: until it has caught up,
