@@ -13,6 +13,13 @@ Native-session sync checkpoints only successfully parsed files. Parser failures
 remain eligible for the next sync even when the transcript mtime has not changed;
 valid empty sessions are accounted for without creating a conversation.
 
+Sync and the capture hook share one ingest path. Sync enqueues changed
+transcripts into the hook queue and drains it: a snapshot a hook already
+ingested is skipped, a transcript whose bytes before the recorded tail are
+unchanged resumes at that tail, and only a parser-epoch or session-binding
+change (or `sync --full`) re-parses a whole transcript. A transcript that is
+still being written counts as current once a complete snapshot is committed.
+
 Parses local Claude Code session files from `~/.claude/projects/`.
 Canonical field semantics and subagent relationships are defined in
 [Provider conversation contract](provider-conversation-contract.md).

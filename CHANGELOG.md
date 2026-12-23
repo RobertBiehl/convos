@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+- Orchestrate offers the permission modes the installed Claude Code takes, read from its `--help`, so Claude Code sessions can run in `auto` (and `dontAsk`). A new session starts in `auto`, as a terminal session does, when the installed Claude Code offers it; a started one switches into it in place, and a terminal session in auto keeps it when moved into orchestrate, also when auto came from its settings or Shift+Tab. The board shows the mode the agent reports at each turn, so a fallback (auto unavailable for the plan or model) or a refused switch no longer leaves it showing a mode the agent does not run in.
+- Orchestrate on your phone: a **Localhost · LAN** switch in the top bar opens the IDE to your home network over HTTPS, with a self-signed certificate whose fingerprint the IDE shows. A QR code pairs a device, and each device gets its own key. The IDE lists connected devices and disconnects one or all at once. Only this computer can change the setting.
+- Orchestrate is usable on a phone. A narrow screen shows one pane at a time (sessions, board, then a row or the session chat), and back steps out. It has full-width answer buttons, a send button and full-screen dialogs.
+
+## 0.12.2
+
+- Writing to the archive no longer reads whole tables. Looking up existing rows by id used `IN (SELECT UNNEST(?))`, which DuckDB runs as a scan of every column, including multi-KB tool inputs and outputs. Each hook and sync commit paid for it twice per batch. It now passes an IN list of parameters, which uses the primary-key index. A 200-row `tool_calls` lookup went from 2.4 s and +4.9 GB to 0.12 s and +0.16 GB. On a 16,000-conversation archive, a local sync went from 134 s and 8.1 GB peak to 5.4 s and 2.0 GB, and the test suite runs three times faster. (#196)
+
+## 0.12.1
+
+- `convos sync` no longer re-reads whole Claude Code transcripts. It sends changed transcripts through the capture hook's queue, so it skips what a hook already saved and reads only new lines. A full read happens only after a parser change, a session rebinding, or `sync --full`. On a 16,000-conversation archive, a local sync went from 21 minutes and 8.4 GB peak memory to under 10 seconds and 2 GB. A Claude Code session that is still being written no longer makes sync report "Sync incomplete".
+
+## 0.12.0
+
+The first stable release: no package is a beta anymore, and Orchestrate now comes with Convos.
+
+- Convos now installs Orchestrate: `uv tool install convos` brings `convos orchestrate`, with no `--with` and no `--prerelease allow`. (#194)
+- Antigravity: Convos imports and syncs Antigravity CLI (`agy`) conversations, captures its turns with a Stop hook, installs its skills, and checks it in `doctor`. Orchestrate starts, joins and moves Antigravity agents. (#194)
+- Orchestrate starts Codex and Muse agents as well as Claude Code ones. Each agent comes with the models it reads from the tool itself, and a long list shows four models and a menu. (#194)
+- Orchestrate: change a started session's model, effort and permission, restart it on its conversation, or move a joined terminal session into orchestrate. Children inherit their parent's permission, and switching into `bypassPermissions` asks first. (#194)
+- Orchestrate shows usage-limit interruptions and holds your words until the reset. It also uses a Codex reset from the session's limit box, continues the sessions a limit stopped, and lets you say a Claude limit is lifted. (#194)
+- Orchestrate: you see when an agent has taken your words, and comments to a Codex thread show as queued until the thread takes them. Deliveries keep flowing when one agent or the archive stalls, and a restart no longer rescans gigabytes of transcripts. (#194)
+- Orchestrate boards (#194):
+  - blocked rows say why;
+  - `need` asks the user to do something;
+  - results sit on one line, newest first, and `attach --replaces` puts a newer version in place;
+  - `attach --open` and `--run` start an app or command with one click;
+  - JSON, patches and scripts show as text with Copy;
+  - an agent hears once when its ETA lapses.
+- Orchestrate permissions: a `bypassPermissions` session's calls that stay inside a worktree of its repo, including where its shell already is, no longer ask you. Worktrees live in `.claude/worktrees`. (#194)
+- Claude Code: the subagent transcript is captured on SubagentStop. (#194)
+
+## 0.11.6b38
+
+- Orchestrate: headless agents survive a server restart, and a session never runs two agents: an agent's stdin is a named pipe it also holds open and its output goes to a file, so a restarted server picks it up again, even mid-turn. The IDE keeps serving while another process holds the archive; a refused write says which process holds it. (#191)
+- Orchestrate: HTML results render in Quick Look with their scripts, in a sandbox without access to the IDE. Questions stack with the results they rest on, can be dismissed, and agents `withdraw` the ones a comment settled. Rows take ETAs (`--eta 45m`), and every agent command ends with a Board check of what to tidy. (#191)
+- Orchestrate: a Convos chip next to *live* (`i` for details) shows whether the archive holds every local session file, the last sync and hook batch, the relay, and the disk, and starts `convos sync`. (#191)
+- Orchestrate skill: the board is the report (no status recaps in chat), replies stay short, HTML pages are attached as pages, and subagents running as their own agent join as child sessions. Reinstall with `convos orchestrate install`. (#191)
+
 ## 0.11.6b37
 
 - New product, in beta: **Orchestrate** (`convos-orchestrate`, on PyPI). It is a local, keyboard-first IDE in your browser for your Claude Code and Codex sessions, installed with `uv tool install convos --with convos-orchestrate --prerelease allow` (only pre-releases exist yet). Each session publishes a board of items with statuses, a live activity line, results (images, videos, PDFs, markdown, files, links), threads and questions. You comment on any row, with images; your comments reach the running session. You also answer questions, archive finished work, and start, stop or resume headless sessions. Every board change is a versioned event written through the core writer, so boards are searchable and survive restarts. `convos orchestrate install` adds the `/orchestrate` and `$orchestrate` skills. See `docs/orchestrate.md` (#187).
