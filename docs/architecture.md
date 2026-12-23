@@ -130,7 +130,7 @@ Web fetchers extract cookies from Safari, Chrome or Firefox to authenticate with
 Full-text search uses DuckDB's FTS extension with BM25 scoring. The index covers
 `content` and `thinking`. `retrieval_state` records the archive generation of the
 last message change, the last one the index holds, and the exact FTS definition.
-After every import, hook drains and `sync` index the messages `archive_changes`
+After every import, hook drains, `sync` and a full remote pass index the messages `archive_changes`
 logged since then (`index_messages`): their old documents leave the index, their
 current text enters it, and document counts and lengths are corrected, so BM25
 scores equal those of a fresh index. Each step takes whole generations, about 1,024
