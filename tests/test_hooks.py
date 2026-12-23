@@ -345,6 +345,15 @@ def test_missing_transcript_keeps_last_successful_input_and_archive(hooks,monkey
     assert 'missing locally' in capsys.readouterr().err
     with cli._core(read_only=True,purpose='test.retained') as db: assert db.execute('SELECT count(*) FROM messages').fetchone()==(1,)
 
+def test_compressed_codex_transcript_is_imported_once_and_never_reread(hooks,monkeypatch,capsys):
+    zstd=pytest.importorskip("compression.zstd" if sys.version_info>=(3,14) else "backports.zstd"); sessions,data=hooks; monkeypatch.setattr(cli,"STATE_PATH",data/"sync_state.json")
+    def pack(path,prefix=b""): st=path.stat(); (packed:=path.with_name(path.name+".zst")).write_bytes(zstd.compress(prefix+path.read_bytes())); os.utime(packed,ns=(st.st_atime_ns,st.st_mtime_ns)); path.unlink()
+    transcript(seen:=sessions/"seen.jsonl","seen before"); cli.sync(False,300,False,True,False,False,True)
+    transcript(late:=sessions/"late.jsonl","compressed before capture"); pack(late); pack(seen,b'{"type":"event_msg","timestamp":"2026-01-01T00:00:00Z","payload":{}}\n')  # Codex renumbers the lines when it compresses
+    monkeypatch.setattr(cli,"PARSER_EPOCH",cli.PARSER_EPOCH+1); [cli.sync(False,300,False,True,False,full,True) for full in (False,True)]
+    state=cli.load_state()["local"]["codex"]; assert set(state["files"])=={str(seen),str(late)} and not state["missing"] and not state["failed"] and "missing locally" not in capsys.readouterr().err
+    with cli._core(read_only=True,purpose="test.compressed") as db: assert sorted(r[0] for r in db.execute("SELECT content FROM messages").fetchall())==["compressed before capture","seen before"]
+
 def test_explicit_drain_is_idempotent_and_preserves_truncated_rewritten_history(hooks):
     sessions, data = hooks; path = sessions/"s.jsonl"; runner = CliRunner(); transcript(path); enqueue(path)
     assert "Database not found" in runner.invoke(cli.app,["search","remember alpha"]).output and cli.drain_hooks()==1

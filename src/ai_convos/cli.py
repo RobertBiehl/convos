@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import base64, click, contextlib, csv, duckdb, fcntl, getpass, graphlib, hashlib, itertools, json, mmap, os, random, re, shlex, shutil, signal, site, sqlite3, ssl, subprocess, sys, sysconfig, tempfile, threading, time, typer, urllib.error, urllib.parse, urllib.request, zipfile
+import base64, click, contextlib, csv, duckdb, fcntl, getpass, graphlib, hashlib, importlib, itertools, json, mmap, os, random, re, shlex, shutil, signal, site, sqlite3, ssl, subprocess, sys, sysconfig, tempfile, threading, time, typer, urllib.error, urllib.parse, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -127,8 +127,11 @@ def attachment_body(data,root=None):
 
 def detect_source(path: Path): return "antigravity" if path.name in ("transcript_full.jsonl","transcript.jsonl") or path.is_dir() and ((path/"brain").is_dir() or (path/".system_generated/logs/transcript_full.jsonl").exists() or (path/".system_generated/logs/transcript.jsonl").exists()) else "muse" if path.is_dir() and (path/"session.jsonl").exists() and "runtime.session" in open(path/"session.jsonl").read(4000) else "codex" if path.is_dir() and (path/"sessions").exists() else "claude-code" if path.is_dir() else "chatgpt" if path.suffix==".zip" or "chatgpt" in path.name.lower() else "claude" if "chat_messages" in (data:=required(json.loads(path.read_text()),ValueError(f"Empty export: {path}")))[0] else "chatgpt"
 
-def stat_mtime(path: Path): return st.st_mtime if (st:=safe_parse(f"path stat {path}",Path.stat,path)) else None
-def latest_mtime(path: Path, globs: tuple[str, ...] = ("*.jsonl", "*.json", "*.zip")): return max((m for g in globs for p in path.rglob(g) if (m := stat_mtime(p)) is not None), default=0)
+# Codex compresses finished transcripts in place and keeps their mtime: x.jsonl and x.jsonl.zst are one input, always named x.jsonl.
+def transcript(path): return path if path.exists() or not (packed:=path.with_name(f"{path.name}.zst")).exists() else packed
+def transcripts(root,name="*.jsonl"): return sorted({p.with_name(p.name.removesuffix(".zst")) for glob in (name,f"{name}.zst") for p in root.rglob(glob)})
+def stat_mtime(path: Path): return st.st_mtime if (st:=safe_parse(f"path stat {path}",Path.stat,transcript(path))) else None
+def latest_mtime(path: Path, globs: tuple[str, ...] = ("*.jsonl", "*.jsonl.zst", "*.json", "*.zip")): return max((m for g in globs for p in path.rglob(g) if (m := stat_mtime(p)) is not None), default=0)
 
 _PROVENANCE_SCHEMA = """
 CREATE SCHEMA IF NOT EXISTS provenance;
@@ -724,7 +727,7 @@ def migrate_provider_ids(db):
         if target!=new: bindings.setdefault((src,new),target)
     roots=[(src,hook_root(src)) for src in ('codex','claude-code')]+[('codex',hook_root('codex').parent/'archived_sessions')]
     for src,root in roots:
-        for path in sorted(root.rglob('*.jsonl')) if root.is_dir() else []:
+        for path in transcripts(root) if root.is_dir() else []:
             events,sid=(events:=list(iter_jsonl(path))),next((e['payload'].get('id') for i,e in events if e.get('type')=='session_meta'),None) if src=='codex' else next((e.get('agentId') or e.get('sessionId') or e.get('session_id') for i,e in events if e.get('agentId') or e.get('sessionId') or e.get('session_id')),None)
             if src=='claude-code': sid=next((e['agentId'] for i,e in events if e.get('agentId')),None) or (path.stem if 'subagents' in path.parts else sid)
             if not sid or (src,sid) not in sessions: continue
@@ -1149,7 +1152,7 @@ def parse_claude(path: Path) -> ParseResult:
     return (lambda parsed:ParseResult(convs=[p["conv"] for p in parsed],msgs=[m for p in parsed for m in p["msgs"]],tools=[t for p in parsed for t in p["tools"]],attachs=[a for p in parsed for a in p["attachs"]]))([p for idx,c in enumerate(data) if (p:=safe_parse(f"claude export conv {c.get('uuid') if isinstance(c,dict) else idx}",parse_conv,c))])
 
 def iter_jsonl(path: Path, offset=0, line=0):  # line: the index of the line that starts at byte offset
-    for i, raw in enumerate((f:=path.open("rb"),f.seek(offset))[0], start=line):
+    for i, raw in enumerate((f:=file.open("rb") if (file:=transcript(path))==path else importlib.import_module("compression.zstd" if sys.version_info>=(3,14) else "backports.zstd").open(file),f.seek(offset))[0], start=line):
         if (text:=raw.decode()).strip():  # undecodable bytes fail the whole file, as text mode did
             try: yield i,json.loads(text)
             except Exception as e: log_parse_error(f"jsonl {path} line {i+1}", e)
@@ -1251,7 +1254,7 @@ def parse_codex_session(jsonl: Path, bindings=None) -> dict | None:
 
     return {"conv":dict(id=cid,source=src,title=(bindings or {}).get((src,cid,'title'),meta.get("cwd") or jsonl.stem),created_at=min(timestamps.values(),default=None),updated_at=max(timestamps.values(),default=None),model=next((m["model"] for m in msgs if m["role"]=="assistant" and m["model"]),None),cwd=meta.get("cwd"),git_branch=(meta.get("git") or {}).get("branch"),project_id=None,metadata=json.dumps({k:v for k,v in {"session_id":provider_id,"parent_session_id":spawn.get("parent_thread_id") or meta.get("parent_thread_id"),"session_kind":"subagent" if subagent is not None else "main","session_kind_evidence":"exact" if subagent is not None else "inferred","agent_name":spawn.get("agent_nickname") or meta.get("agent_nickname"),"agent_role":spawn.get("agent_role") or (subagent if isinstance(subagent,str) else meta.get("agent_role")),"agent_depth":spawn.get("depth"),"originator":meta.get("originator"),"client_version":meta.get("cli_version"),"capture_mode":"transcript","timestamp_basis":"utc","git_repository":(meta.get("git") or {}).get("repository_url"),"git_commit":(meta.get("git") or {}).get("commit_hash"),"forked_from_id":meta.get("forked_from_id"),"thread_source":meta.get("thread_source")}.items() if v is not None})),"msgs":msgs,"tools":tools,"attachs":[image(i,j,b) for i,p,t in mitems for j,b in enumerate(x for x in p.get("content",[]) if isinstance(x,dict) and x.get("type")=="input_image")],"edits":edits,"edit_evidence":evidence}
 
-def parse_codex(codex_dir: Path, files: list[Path] | None = None, bindings=None) -> ParseResult: return _parse_sessions(files or sessions_dir.rglob("*.jsonl"),parse_codex_session,bindings) if (sessions_dir:=codex_dir/"sessions").exists() else ParseResult()
+def parse_codex(codex_dir: Path, files: list[Path] | None = None, bindings=None) -> ParseResult: return _parse_sessions(files or transcripts(sessions_dir),parse_codex_session,bindings) if (sessions_dir:=codex_dir/"sessions").exists() else ParseResult()
 def parse_muse_session(jsonl: Path, bindings=None) -> dict | None:
     recs=[(i,r) for i,r in iter_jsonl(jsonl)]
     required(sum(1 for line in jsonl.read_text().splitlines() if line.strip())==len(recs),ValueError(f"Malformed Muse session: {jsonl}"))
@@ -1454,13 +1457,13 @@ def drain_hooks(embed=False, local_only=False,block=False,provenance=False,out=N
             if n and time.monotonic()-started>=HOOK_DRAIN_SECONDS and (rest:=claims[n:]): break  # released below as ordinary events; only a dead drain's claim is retried
             try:
                 pulse(f"processing {work.name}")
-                e,path,key,st,snap=(e:=json.loads(work.read_text())),(path:=Path(e["path"])),work.stem,(st:=path.stat()),[st.st_mtime_ns,st.st_size]
+                e,path,key,st,snap=(e:=json.loads(work.read_text())),(path:=Path(e["path"])),work.stem,(st:=transcript(path).stat()),[st.st_mtime_ns,st.st_size]
                 if state.get(key)==snap and not e.get("reparse"):
                     work.unlink()
                     continue
                 start=tail if e["source"]=="claude-code" and not e.get("retry") and not e.get("reparse") and (tail:=tails.get(key)) and tail.get("offset") and jsonl_mark(path,tail["offset"])["digest"]==tail["digest"] else None  # same bytes before the offset: resume there
                 r=hook_result(e["source"],path,hook_bindings([("claude-code",start["session"])]) if start else full or (full:=hook_bindings()),start)
-                r,st2=r if r.tail or not start else hook_result(e["source"],path,full or (full:=hook_bindings())),path.stat()
+                r,st2=r if r.tail or not start else hook_result(e["source"],path,full or (full:=hook_bindings())),transcript(path).stat()
                 if snap!=[st2.st_mtime_ns,st2.st_size]:
                     with operation_lock(HOOK_DIR/".lock","hooks.queue"): retry_hook(work)
                     continue
@@ -1677,7 +1680,7 @@ def doctor(verbose: bool = typer.Option(False, "-v")):
     typer.echo(f"ingest: pending={pending}, last={datetime.fromtimestamp(last/1e9).isoformat(timespec='seconds') if last else 'never'}, oldest={age:.0f}s, last_batch={progress.get('processed',0)} ok/{progress.get('failed',0)} failed")
     if progress.get("provenance_error"): typer.echo(f"provenance last error: {progress['provenance_error']}")
     local=load_state().get("local",{})
-    known={key:'present' if any(v[2] for v in values) else 'missing' for key,values in itertools.groupby(sorted((source,provider_session_key(source,value[0]),Path(path).is_file()) for source,checkpoint in local.items() for path,value in checkpoint.get('bindings',{}).items() if value[0]),key=lambda v:v[:2])}
+    known={key:'present' if any(v[2] for v in values) else 'missing' for key,values in itertools.groupby(sorted((source,provider_session_key(source,value[0]),transcript(Path(path)).is_file()) for source,checkpoint in local.items() for path,value in checkpoint.get('bindings',{}).items() if value[0]),key=lambda v:v[:2])}
     for source,checkpoint in local.items():
         if "files" in checkpoint: typer.echo(f"inputs {source}: tracked={len(checkpoint['files'])}, missing_locally={len(checkpoint.get('missing',[]))}, retry={len(checkpoint.get('failed',[]))}, current_parser={sum(checkpoint.get('epochs',{}).get(p,checkpoint.get('parser'))==PARSER_EPOCH for p in checkpoint['files'])}")
     if DB_PATH.exists():
@@ -1781,11 +1784,12 @@ def sync(watch: bool = typer.Option(False, "-w"), interval: int = typer.Option(3
         with checkpoint_lock: (state.setdefault(section,{}).__setitem__(key,val),atomic_json(STATE_PATH,state))
     def plan_local(name, path, parser, bindings, sink, progress):
         if name in ("codex", "claude-code", "muse", "antigravity"):
-            previous,prev,mt=(previous:=local.get(name,{})),previous.get("files",{}),{str(p):m for p in path.rglob("transcript_full.jsonl" if name=="antigravity" else "*.jsonl") if (m:=stat_mtime(p)) is not None}
+            previous,prev,mt=(previous:=local.get(name,{})),previous.get("files",{}),{str(p):m for p in transcripts(path,"transcript_full.jsonl" if name=="antigravity" else "*.jsonl") if (m:=stat_mtime(p)) is not None}
             epochs,missing,dependencies,stale={p:previous.get("epochs",{}).get(p,previous.get("parser")) for p in prev},sorted(set(prev)-mt.keys()),previous.get("bindings",{}),lambda p:p in prev and epochs.get(p)!=PARSER_EPOCH or p in dependencies and dependencies[p][1]!=bindings.get((name,dependencies[p][0]),gen_id(name,dependencies[p][0]))
             if missing!=previous.get("missing",[]): set_state("local",name,{**previous,"missing":missing})
             if missing: typer.echo(f"{name}: {len(missing)} previously imported transcript(s) missing locally; archived conversations retained.",err=True)
-            if not (chg:=[Path(p) for p,m in mt.items() if full or p not in prev or m!=prev[p] or p in previous.get("failed",[]) or p not in dependencies or stale(p)]): return None
+            # Codex renumbers the lines of a transcript it compresses, and message ids come from line numbers: reading an imported one again would store its messages twice.
+            if not (chg:=[Path(p) for p,m in mt.items() if not (m==prev.get(p) and transcript(Path(p))!=Path(p)) and (full or p not in prev or m!=prev[p] or p in previous.get("failed",[]) or p not in dependencies or stale(p))]): return None
             saved,checkpoint,rejected=[],dict(parser=PARSER_EPOCH,files=dict(prev),epochs=epochs,missing=missing,failed=previous.get("failed",[]),bindings=dict(dependencies)),[]
             typer.echo(f"{name}: importing {len(chg)} transcript(s); progress is saved after each batch.",err=True)
             def run():
