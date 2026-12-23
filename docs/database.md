@@ -265,9 +265,12 @@ such a connection would merge the small row groups back anyway. See `database-co
 ## Full-Text Search
 
 FTS index on `messages` covering `content` and `thinking`. The singleton
-`retrieval_state` row binds it to the exact message generation and FTS
-definition. `convos fts` is the only retrieval command that rebuilds it;
-ordinary search falls back to a complete literal scan when it is stale.
+`retrieval_state` row binds it to an exact FTS definition and archive generation:
+`messages_generation` is the generation of the last message change and
+`fts_generation` the last one the index holds. Hook drains and `sync` index the
+messages `archive_changes` logged in between, with the same result as a rebuild;
+ordinary search falls back to a complete literal scan until they are equal.
+`convos fts` builds the whole index with:
 
 ```sql
 PRAGMA create_fts_index('messages', 'id', 'content', 'thinking', overwrite=1)

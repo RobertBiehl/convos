@@ -128,9 +128,17 @@ Web fetchers extract cookies from Safari, Chrome or Firefox to authenticate with
 ### FTS via DuckDB
 
 Full-text search uses DuckDB's FTS extension with BM25 scoring. The index covers
-`content` and `thinking`. `retrieval_state` records the message generation and
-the exact FTS definition/generation. A stale index is never queried as current:
-`search` and `query` use a complete literal scan until explicit `convos fts`.
+`content` and `thinking`. `retrieval_state` records the archive generation of the
+last message change, the last one the index holds, and the exact FTS definition.
+After every import, hook drains and `sync` index the messages `archive_changes`
+logged since then (`index_messages`): their old documents leave the index, their
+current text enters it, and document counts and lengths are corrected, so BM25
+scores equal those of a fresh index. Each step takes whole generations, about 4,096
+messages, in its own short transaction after the import committed, so an indexing
+failure never touches imported conversations. A backlog continues in the next
+background drain. A stale index is never queried as current: until it has caught up,
+`search` and `query` use a complete literal scan. `convos init` and `convos fts`
+build the whole index, which is needed only when it is missing or its definition changed.
 
 ### Hybrid Semantic Search
 
@@ -168,7 +176,7 @@ leaving literal retrieval available, and the `semantic` extra plus
 
 1. **Fetch/Parse**: Read from API or file without holding the DuckDB lock
 2. **Upsert**: Acquire the writer briefly per completed `ParseResult`
-3. **Index**: Rebuild FTS as explicit, visibly labeled exclusive maintenance
+3. **Index**: Add the changed messages to the FTS index in short transactions; a full rebuild is explicit, visibly labeled exclusive maintenance
 4. **Embed**: Compute vectors unlocked, then update each batch under a short writer connection
 
 ### Just-in-time local ingestion
@@ -177,11 +185,11 @@ Claude Code and Codex lifecycle hooks write coalesced records under
 `data/hook_inbox/`; records contain only provider, transcript path, size, and
 mtime. The hook process never opens DuckDB. A detached drain atomically claims
 each record, parses stable transcript snapshots without a DB lock, upserts each
-snapshot under a short writer connection, marks changed text for one coalesced
-FTS rebuild, and records the processed snapshot. New events cannot be deleted
+snapshot under a short writer connection, records the processed snapshot, and
+adds the changed messages to the FTS index. New events cannot be deleted
 by an older in-flight claim, and orphaned claims are retried after a process crash.
 
-`search` and `query` never drain hooks, rebuild FTS, or embed messages. They read
+`search` and `query` never drain hooks, index, or embed messages. They read
 the committed archive immediately; stale FTS falls back to a complete literal
 scan, and partial semantic coverage remains visible. Explicit `convos fts` and
 `convos embed [--limit N]` perform maintenance. Ingest

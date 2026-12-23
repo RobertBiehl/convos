@@ -205,7 +205,7 @@ def _archive_touch(db,rows=()):
     rows=list(rows)
     rows += edit_parents(db,[entity for kind,entity in rows if kind in ('file_edits','edit.observed')])
     generation=(db.execute("UPDATE archive_state SET generation=generation+1 WHERE singleton RETURNING generation").fetchone() or [0])[0]
-    (((rows) and (_insert_pages(db,"archive_changes",[(kind,entity,generation) for kind,entity in sorted(set(rows))],mode=" OR REPLACE"))),((any(kind=="messages" for kind,_ in rows)) and (db.execute("UPDATE retrieval_state SET messages_generation=messages_generation+1 WHERE singleton"))))
+    (((rows) and (_insert_pages(db,"archive_changes",[(kind,entity,generation) for kind,entity in sorted(set(rows))],mode=" OR REPLACE"))),((any(kind=="messages" for kind,_ in rows)) and (db.execute("UPDATE retrieval_state SET messages_generation=? WHERE singleton",(generation,)))))
     return generation
 def archive_changes(db,since): return db.execute("SELECT generation FROM archive_state WHERE singleton").fetchone()[0],db.execute("SELECT kind,entity FROM archive_changes WHERE generation>?",(since,)).fetchall()
 def archive_state(db): return (lambda state,local:(*state,local))(db.execute("SELECT archive_id::VARCHAR,generation FROM archive_state WHERE singleton").fetchone(),sum(db.execute(f"SELECT COUNT(*) FROM {table} x WHERE NOT EXISTS (SELECT 1 FROM remote.row_origins o WHERE o.table_name=? AND o.physical_row_id=x.id)",(table,)).fetchone()[0] for table in ARCHIVE_COLUMNS))
@@ -955,7 +955,31 @@ def load_fts(conn, allow_install: bool = False):
         (((allow_install) and (conn.execute("INSTALL fts"))),(conn.execute("LOAD fts")))
     except Exception as e: raise ValueError("FTS extension not available. Run `convos init` once with network access.") from e
 
-def rebuild_fts_index(conn): conn.execute("PRAGMA create_fts_index('messages', 'id', 'content', 'thinking', overwrite=1); UPDATE retrieval_state SET fts_generation=messages_generation,fts_definition_hash=? WHERE singleton",(_FTS_DEF,))
+# messages_generation is the archive generation of the last message change, fts_generation the last one the index holds.
+def rebuild_fts_index(conn): conn.execute("PRAGMA create_fts_index('messages', 'id', 'content', 'thinking', overwrite=1); UPDATE retrieval_state SET messages_generation=greatest(messages_generation,g),fts_generation=greatest(messages_generation,g),fts_definition_hash=? FROM (SELECT max(generation) g FROM archive_changes WHERE kind='messages') WHERE singleton",(_FTS_DEF,))
+# One step of a rebuild, for the messages logged in generations {0}+1..{1}: same tokens, counts and lengths as PRAGMA create_fts_index, so scores equal a fresh index. A renamed message is logged under its new id only, so documents without a message go too.
+_FTS_STEP="""CREATE OR REPLACE TEMP TABLE fts_ids AS SELECT entity id FROM archive_changes WHERE kind='messages' AND generation>{0} AND generation<={1};
+CREATE OR REPLACE TEMP TABLE fts_old AS SELECT docid FROM fts_main_messages.docs WHERE name IN (SELECT id FROM fts_ids) OR name NOT IN (SELECT id FROM messages);
+CREATE OR REPLACE TEMP TABLE fts_new AS SELECT (SELECT coalesce(max(docid),0) FROM fts_main_messages.docs)+row_number() OVER () docid,id,content,thinking FROM messages WHERE id IN (SELECT id FROM fts_ids);
+CREATE OR REPLACE TEMP TABLE fts_words AS SELECT docid,fieldid,stem(w,'porter') term FROM (SELECT docid,0 fieldid,unnest(fts_main_messages.tokenize(content)) w FROM fts_new UNION ALL SELECT docid,1,unnest(fts_main_messages.tokenize(thinking)) FROM fts_new) WHERE len(w)>0 AND w NOT IN (SELECT sw FROM fts_main_messages.stopwords);
+CREATE OR REPLACE TEMP TABLE fts_df AS SELECT termid,-count(DISTINCT docid) n FROM fts_main_messages.terms WHERE docid IN (SELECT docid FROM fts_old) GROUP BY termid;
+DELETE FROM fts_main_messages.terms WHERE docid IN (SELECT docid FROM fts_old); DELETE FROM fts_main_messages.docs WHERE docid IN (SELECT docid FROM fts_old);
+INSERT INTO fts_main_messages.dict SELECT (SELECT coalesce(max(termid),0) FROM fts_main_messages.dict)+row_number() OVER (),term,0 FROM (SELECT DISTINCT term FROM fts_words WHERE term NOT IN (SELECT term FROM fts_main_messages.dict));
+INSERT INTO fts_main_messages.terms SELECT docid,fieldid,termid FROM fts_words JOIN fts_main_messages.dict USING (term);
+INSERT INTO fts_df SELECT termid,count(DISTINCT docid) FROM fts_words JOIN fts_main_messages.dict USING (term) GROUP BY termid;
+UPDATE fts_main_messages.dict SET df=df+x.n FROM (SELECT termid,sum(n) n FROM fts_df GROUP BY termid) x WHERE dict.termid=x.termid;
+INSERT INTO fts_main_messages.docs SELECT docid,id,(SELECT count(*) FROM fts_words w WHERE w.docid=n.docid) FROM fts_new n;
+UPDATE fts_main_messages.stats SET num_docs=(SELECT count(*) FROM fts_main_messages.docs),avgdl=(SELECT avg(len) FROM fts_main_messages.docs);
+UPDATE retrieval_state SET fts_generation={1},messages_generation={2} WHERE singleton"""
+def _fts_step(conn,batch): return conn.execute("SELECT r.fts_generation,coalesce(max(g) FILTER (n<=?),min(g)),max(g) FROM retrieval_state r,(SELECT generation g,sum(count(*)) OVER (ORDER BY generation) n FROM archive_changes WHERE kind='messages' AND generation>(SELECT fts_generation FROM retrieval_state) GROUP BY generation) WHERE r.messages_generation<>r.fts_generation AND r.fts_definition_hash=? AND EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name='fts_main_messages') GROUP BY ALL",(batch,_FTS_DEF)).fetchone()  # indexed, next and last logged generation; None: current, or not an index this build can extend
+def index_messages(pulse,batch=ROW_GROUP_ROWS):  # after an import committed: extend the index in short transactions; True while messages still wait
+    with _core(read_only=True,purpose="fts.plan") as conn: end,left=time.monotonic()+HOOK_DRAIN_SECONDS,bool(_fts_step(conn,batch))
+    while left and time.monotonic()<end:
+        with _core(purpose="fts.write") as conn:
+            if step:=_fts_step(conn,batch):
+                with (load_fts(conn),_transaction(conn))[1]: conn.execute(_FTS_STEP.format(*step))
+        left=(pulse("indexing messages"),archive_yield(DB_PATH),bool(step) and step[1]<step[2])[-1]
+    return left
 
 def ensure_db_ready(conn): return (lambda tables:True if "messages" in tables and "core_schema" in tables and (conn.execute("SELECT version FROM core_schema WHERE singleton").fetchone() or [0])[0]==CORE_VERSION and not conn.execute("SELECT 1 FROM core_migrations WHERE name<>'git_identity'").fetchone() else typer.echo("Database initialization or migration required. Run `convos sync`.",err=True))({r[0] for r in conn.execute("SELECT table_name FROM information_schema.tables WHERE table_schema='main'").fetchall()})
 
@@ -1473,12 +1497,14 @@ def drain_hooks(embed=False, local_only=False,block=False,provenance=False,out=N
             with operation_lock(HOOK_DIR/".lock","hooks.queue"):
                 (state.update((key,snap) for _,key,snap,_ in done),atomic_json(HOOK_TAIL,tails),atomic_json(HOOK_STATE,state),[retry_hook(work) for work,_ in rest],[work.unlink(missing_ok=True) for work,*_ in done])
         if DB_PATH.exists() and (done or provenance or previous.get("provenance_pending")):
+            try: waiting=index_messages(pulse)
+            except Exception as error: waiting=log_parse_error("Search index pending; hook imports are committed",error)
             with _core(read_only=True,purpose="hooks.provenance.plan") as conn: before=conn.execute("SELECT count(*) FROM provenance.pending").fetchone()[0]
             try:
                 if before: (pulse("capturing provenance batch"),capture_provenance(edit_ids=[],conversation_ids=[],source="hooks",strict=False))
             except Exception as error: (log_parse_error("Provenance pending; hook imports are committed",error),(provenance_error:=f"{type(error).__name__}: {error}"))
             with _core(read_only=True,purpose="hooks.provenance.progress") as conn: remaining=conn.execute("SELECT count(*) FROM provenance.pending").fetchone()[0]
-            resume=0<remaining<before
+            resume=waiting or 0<remaining<before
         pending={p:_hook_stamp(p) for p in [*HOOK_DIR.glob("*.json"),*HOOK_DIR.glob("*.work")]}
         atomic_json(HOOK_PROGRESS,dict(completed_at=time.time_ns(),processed=len(done),failed=failed,pending=len(pending),oldest=min((s[0] for s in pending.values()),default=None),attempt=attempt,failed_claims={p.stem:s for p,s in pending.items() if attempted.get(p.stem)==s},provenance_pending=remaining,provenance_error=provenance_error))
     with operation_lock(HOOK_DIR/".lock","hooks.queue"):
@@ -1603,7 +1629,7 @@ def search(query: str, source: str|None = typer.Option(None, "-s"), days: int|No
     with contextlib.closing(conn):
         w,p=_filt(source,days,role,cwd,conversation)
         results,mode=(lambda ranked:(_hit_rows(conn,ranked[0],limit),ranked[1]))(_lexical_ids(conn,query,w,p,mode,limit))
-    if mode=="scan": typer.echo("FTS index is stale; using a complete lexical scan. Run `convos fts` to restore BM25 ranking.",err=True)
+    if mode=="scan": typer.echo("FTS index is stale; using a complete lexical scan. `convos sync` catches it up; `convos fts` rebuilds it.",err=True)
     if fmt!="text": return emit([dict(message_id=mid,role=r,content=_clip(content,context),thinking=_clip(think,context) if thinking and think else None,created_at=ts,score=score,title=title,source=src,conversation_id=cid,cwd=cwd) for score,mid,r,content,think,ts,title,src,cid,cwd in results],fmt)
     if not results: return typer.echo("No results")
     [(_fmt_hit(content,ts,role,title,source,cid,cwd,query,context,f"score: {score:.2f}; lexical: {mode}"),thinking and think and typer.echo(f"\n[THINKING]\n{_clip(think,context)}")) for score,_,role,content,think,ts,title,source,cid,cwd in results]
@@ -1658,7 +1684,7 @@ def hybrid_hits(q,source=None,days=None,role=None,limit=10,local_only=False,cwd=
 def query_cmd(q: str, source: str|None = typer.Option(None, "-s"), days: int|None = typer.Option(None, "-d"), role: str|None = typer.Option(None, "-r"), cwd: Path|None = typer.Option(None, "--cwd", "-w"), conversation: str|None = typer.Option(None, "--conversation"), limit: int = typer.Option(10, "-n"), context: int = typer.Option(300, "-c"), fmt: str = typer.Option("text", "-f", "--format"), require_complete: bool = typer.Option(False,"--require-complete")):
     try: rows = hybrid_hits(q,source,days,role,limit,cwd=cwd,conversation=conversation,status=(status:={}),require_complete=require_complete)
     except ValueError as e: raise typer.Exit(typer.echo(str(e),err=True) or 1)
-    [typer.echo(message,err=True) for condition,message in ((status["lexical_mode"]=="scan","FTS index is stale; using a complete lexical scan. Run `convos fts` to restore BM25 ranking."),(status["semantic_valid"]<status["semantic_eligible"],f"Semantic coverage is partial ({status['semantic_valid']}/{status['semantic_eligible']}); lexical recall remains complete. Run `convos embed` for full hybrid ranking."),(status["semantic_error"],status["semantic_error"])) if condition]
+    [typer.echo(message,err=True) for condition,message in ((status["lexical_mode"]=="scan","FTS index is stale; using a complete lexical scan. `convos sync` catches it up; `convos fts` rebuilds it."),(status["semantic_valid"]<status["semantic_eligible"],f"Semantic coverage is partial ({status['semantic_valid']}/{status['semantic_eligible']}); lexical recall remains complete. Run `convos embed` for full hybrid ranking."),(status["semantic_error"],status["semantic_error"])) if condition]
     if fmt!="text": return emit([{**r,"content":_clip(r["content"],context)} for r in rows],fmt)
     if not rows: return typer.echo("No results")
     for x in rows: _fmt_hit(x["content"], x["created_at"], x["role"], x["title"], x["source"], x["conversation_id"], x["cwd"], q, context, f"score: {x['score']:.4f}")
@@ -1888,6 +1914,7 @@ def sync(watch: bool = typer.Option(False, "-w"), interval: int = typer.Option(3
                     if j.get("source"): typer.echo(f"Updated {j['label']} ({n} new, {u} updated convs; {fmt([c, m, t, a, e])} changed){' before failure' if r is None else ''}{' in %.2fs' % (time.perf_counter()-j['t']) if verbose else ''}")
         if before!=json.dumps(state,sort_keys=True): atomic_json(STATE_PATH,state)
         (pulse("capturing provenance"),capture_provenance(strict=False) if full else capture_provenance(edit_ids=provenance_edits,conversation_ids=provenance_conversations,strict=False))
+        if index_messages(pulse): (typer.echo("Search index: catching up in the background."),wake_hooks())
         with _core(read_only=True,purpose="sync.provenance.progress") as conn: pending=conn.execute("SELECT count(*) FROM provenance.pending").fetchone()[0]
         if pending: (typer.echo(f"Provenance: {pending} pending; conversations committed, enrichment continues in the background."),wake_hooks())
         if failed_sources: raise click.ClickException(f"Sync incomplete: {', '.join(sorted(failed_sources))}; completed import checkpoints retained.")
