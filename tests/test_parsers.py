@@ -1155,13 +1155,13 @@ def test_resumed_codex_transcript_with_renumbered_lines_adds_only_its_new_messag
     def ingest(db, events):
         path.write_text("\n".join(map(json.dumps,events))); s = cli.parse_codex_session(path,cli.session_bindings(db)); r = cli.ParseResult(convs=[s["conv"]],msgs=s["msgs"],tools=s["tools"],attachs=s["attachs"]); cli.prepare_result(r); cli.upsert(db,r)
         return [db.execute(q).fetchall() for q in ("SELECT id,content,metadata FROM messages ORDER BY CAST(metadata->>'provider_index' AS INT)","SELECT id,message_id FROM tool_calls","SELECT id,message_id FROM attachments ORDER BY id")]
-    for name, renumbered in (("shorter",[meta,*old]),("longer",[meta,*[noise]*9,*old]),("copied prefix dropped",[meta,*old[2:]])):
+    for name, renumbered in (("shorter",[meta,*old]),("longer",[meta,*[noise]*9,*old]),("copied prefix dropped",[meta,*old[2:]]),("copied prefix with the repeated text dropped",[meta,old[4]])):
         with duckdb.connect(str(tmp_path/f"{name}.db")) as db:
             cli.init_schema(db); before = ingest(db,[meta,noise,old[0],noise,old[1],old[2],noise,*old[3:]])
-            assert ingest(db,renumbered)==before or name=="copied prefix dropped", name
+            assert ingest(db,renumbered)==before or name.startswith("copied prefix"), name
             after = ingest(db,[*renumbered,*new])
             assert after[0][:4]==before[0] and [r[1] for r in after[0][4:]]==["continue","go on","third"], name
-            assert after[1]==before[1] or name=="copied prefix dropped", name
+            assert after[1]==before[1] or name.startswith("copied prefix"), name
             assert set(before[2])<set(after[2]) and len(after[2])==2 and ingest(db,[*renumbered,*new])==after, name
             revised = ingest(db,[*renumbered[:-1],said(5,"assistant","second, revised"),*new])[0]; assert len(revised)==len(after[0])+1 and dict(r[:2] for r in revised)[before[0][3][0]]=="second, revised", name
             assert ingest(db,[*renumbered[:-1],said(5,"assistant","second, revised"),*new])[0]==revised, name
