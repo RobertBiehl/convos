@@ -72,6 +72,7 @@ the queue remains the durable input record.
    requires exclusion: schema migration and its pre-migration backup, manual backup, FTS
    rebuild, and an embedding-profile reset. They must have a `maintenance.*` or `schema.*`
    purpose, remain local, and provide command-level progress or a completion message.
+   Indexing after an import is not maintenance: `fts.write` is paged.
 9. `_open_db` attaches the archive to an in-memory DuckDB with `ROW_GROUP_SIZE 4096`
    (`ROW_GROUP_ROWS`) and spills to `<database>.tmp`. A checkpoint rewrites the whole last row
    group of every table appended to, so with DuckDB's default of 122,880 rows one hook drain
