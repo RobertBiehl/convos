@@ -1173,3 +1173,15 @@ def test_resumed_codex_transcript_with_renumbered_lines_adds_only_its_new_messag
     with duckdb.connect(str(tmp_path/"twice.db")) as db:  # renumbered twice, and the same text lands on the same line again
         cli.init_schema(db); ingest(db,[meta,*[noise]*9,*old]); first = ingest(db,[meta,*old,said(6,"user","continue")]); second = ingest(db,[meta,old[0],*old[3:],said(6,"user","continue"),noise,said(7,"user","continue")])
         assert second[0][:5]==first[0] and [r[1] for r in second[0]]==["go","first","continue","second","continue","continue"]
+
+
+def test_fork_boundary_needs_evidence_from_its_ancestors(tmp_path):
+    from ai_convos import cli
+    home=tmp_path/"sessions"; home.mkdir(); G,P,C=(f"{n}"*8+"-0000-4000-8000-"+f"{n}"*12 for n in "123")
+    turn=lambda t:{"type":"turn_context","payload":{"turn_id":t} if t else {}}; say=lambda x:{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":x}]}}
+    def write(sid,rows,**meta): (path:=home/f"rollout-{sid}.jsonl").write_text("\n".join(json.dumps(r) for r in [{"type":"session_meta","payload":{"id":sid,**meta}},*rows])); return path
+    own=lambda path:(lambda s:[m["content"] for m in s["msgs"] if json.loads(m["metadata"])["provider_index"]>=(json.loads(s["conv"]["metadata"]).get("fork_boundary") or 0)])(cli.parse_codex_session(path))
+    g,p,c=[turn("g"),say("from g")],[turn("p"),say("from p")],[turn("c"),say("from c")]
+    write(G,g); parent=write(P,p,forked_from_id=G); child=write(C,[*g,*p,*c],forked_from_id=P); assert own(child)==["from c"]  # the rewritten parent no longer holds what it had copied from g
+    write(P,[turn(None),say("from p")]); assert own(write(C,[turn(None),say("from p"),turn(None),say("from c")],forked_from_id=P))==["from p","from c"]  # no turn ids: hide nothing
+    parent.write_bytes(b'{"type":"turn_context"\xff}\n'); cli._codex_turns.cache_clear(); assert own(child)==["from p","from c"]  # an unreadable parent must not block its fork
