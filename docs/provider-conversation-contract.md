@@ -78,11 +78,11 @@ documented provider extensions; they do not replace the explicit parent relation
 
 A Codex subagent spawned with forked context replays its parent's history before
 its own work. Replayed items keep the parent's turn ids, so `fork_boundary` records
-the `provider_index` of the first `turn_context` whose turn id is absent from the
-parent rollout named by `forked_from_id`. Messages before it are inherited copies:
+the `provider_index` of the first message in a turn whose id is absent from every
+ancestor rollout, following `forked_from_id`. Messages before it are inherited copies:
 they stay stored and readable, but discovery ranks only the copy in the session that
-authored it. The key is omitted when the parent rollout is not available locally,
-so nothing is hidden without that evidence. A fork without its own turn yet has a
+authored it. The key is omitted when no ancestor rollout can be read or a turn has no
+id, so nothing is hidden without that evidence. A recorded boundary never moves back. A fork without its own turn yet has a
 boundary past its last item. For forks archived before this key existed, the next
 sync reads the transcript once: when the child's own messages there equal the last
 messages of the archived conversation, exactly and in order, the boundary is the
