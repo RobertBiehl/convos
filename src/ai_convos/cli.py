@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import base64, bisect, click, contextlib, csv, duckdb, fcntl, getpass, graphlib, hashlib, importlib, itertools, json, mmap, os, random, re, shlex, shutil, signal, site, sqlite3, ssl, subprocess, sys, sysconfig, tempfile, threading, time, typer, urllib.error, urllib.parse, urllib.request, zipfile
+import base64, bisect, click, contextlib, csv, difflib, duckdb, fcntl, getpass, graphlib, hashlib, importlib, itertools, json, mmap, os, random, re, shlex, shutil, signal, site, sqlite3, ssl, subprocess, sys, sysconfig, tempfile, threading, time, typer, urllib.error, urllib.parse, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -1194,14 +1194,15 @@ def _parse_sessions(paths,parser,bindings):
     return ParseResult(convs=[s["conv"] for s in sessions],msgs=[m for s in sessions for m in s["msgs"]],tools=[t for s in sessions for t in s["tools"]],attachs=[a for s in sessions for a in s["attachs"]],edits=[e for s in sessions for e in s["edits"]],edit_evidence=[v for s in sessions for v in s["edit_evidence"]],failed_inputs=[path for path,result in attempts if result is None],input_sessions={path:next((json.loads(s["conv"]["metadata"]).get("session_id") for s in result if s),None) for path,result in attempts if result is not None})
 def parse_claude_code(projects_dir: Path, files: list[Path] | None = None, bindings=None) -> ParseResult: return _parse_sessions(files or projects_dir.rglob("*.jsonl"),parse_claude_code_session,bindings)
 
-def codex_lines(items,stored):  # Codex renumbers the lines of an old transcript: recognize an archived message (line, role, time, text hash, provider id, message id) by what it says before where it is
-    known,found,last=(known:={row[4]:row for row in stored if row[4]}),{x[0]:known[x[4]] for x in items if x[4] in known},max((row[2] for row in stored if row[2]),default=None)
-    items=[x for x in items if not (last and x[2] and x[2]>last)]  # newer than the archive: a new message, even if it repeats an old text
-    for key in (lambda x:x[:4],lambda x:x[1:4],lambda x:x[1:4:2],lambda x:x[:1] if all(line==row[0] for line,row in found.items()) else x[1:3] if x[2] else x):
-        used,pool=set(found.values()),{}
-        for row in stored: row in used or pool.setdefault(key(row),[]).append(row)
-        found|={x[0]:rows.pop() for x in reversed(items) if x[0] not in found and (rows:=pool.get(key(x)))}
-    return found
+def codex_lines(items,stored):  # Codex renumbers the lines of an old transcript: align its messages (line, role, time, text hash, provider id) with the archived ones in order, by time and text, then text, then line or time
+    known,found=(known:={row[4]:n for n,row in enumerate(stored) if row[4]}),{n:known[x[4]] for n,x in enumerate(items) if x[4] in known}
+    for step in range(3):
+        key=(lambda x:x[1:4],lambda x:x[1:4:2],lambda x:x[:1] if all(items[n][0]==stored[m][0] for n,m in found.items()) else x[1:3] if x[2] else x)[step]
+        ends,used=[(-1,-1),*itertools.accumulate(sorted(found.items()),lambda a,b:b if b[1]>a[1] else a,initial=(-1,-1)),(len(items),len(stored))],set(found.values())
+        for (a,b),(c,d) in itertools.pairwise(dict.fromkeys(ends)):
+            new,old=[n for n in range(a+1,c) if n not in found],[m for m in range(b+1,d) if m not in used]
+            found|={new[x+k]:old[y+k] for x,y,size in difflib.SequenceMatcher(None,[key(items[n]) for n in new],[key(stored[m]) for m in old],False).get_matching_blocks() for k in range(size)}
+    return {items[n][0]:stored[m] for n,m in found.items()}
 
 def parse_codex_session(jsonl: Path, bindings=None) -> dict | None:
     events,timestamps=[],{}
@@ -1215,7 +1216,7 @@ def parse_codex_session(jsonl: Path, bindings=None) -> dict | None:
     said,stored=(said:={i:(i,p["role"],(at:=timestamps.get(i)) and at.replace(tzinfo=None),hashlib.md5(extract_msg_text(p).strip().encode(errors="replace")).hexdigest(),p.get("id")) for i,p in items if p.get("type")=="message"}),(bindings or {}).get((src,cid,"stored"),[])
     found,known,taken=(found:=codex_lines([*said.values()],stored)),sorted(found),{row[5] for row in stored}
     line=lambda i:i+found[k:=known[max(bisect.bisect_right(known,i)-1,0)]][0]-k if known else i  # the archived numbering, continued after the last archived message
-    message_id=lambda i:found[i][5] if i in found else provider_message_id(src,cid,i,said[i][4],bindings or {}) if not stored else gen_id(src,f"message:{cid}:{said[i][4]}") if said[i][4] else gen_id(src,f"{cid}:{i}") if line(i)==i and gen_id(src,f"{cid}:{i}") not in taken else gen_id(src,f"{cid}:{i}:{said[i][3]}")
+    message_id=lambda i:found[i][5] if i in found else provider_message_id(src,cid,i,said[i][4],bindings or {}) if not stored else gen_id(src,f"message:{cid}:{said[i][4]}") if said[i][4] else gen_id(src,f"{cid}:{i}") if line(i)==i and gen_id(src,f"{cid}:{i}") not in taken else next(new for n in itertools.count() if (new:=gen_id(src,f"{cid}:{i}:{said[i][3]}"+(f":{n}" if n else ""))) not in taken)
     def image(i,j,b):
         url,data,head,encoded=(url:=b["image_url"]),(data:=url.startswith("data:")),*(url.split(",",1) if data else ("",""))
         mime=head[5:-7] if head.startswith("data:image/") and head.endswith(";base64") else b.get("mime_type")
