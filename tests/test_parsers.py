@@ -1170,6 +1170,8 @@ def test_resumed_codex_transcript_with_renumbered_lines_adds_only_its_new_messag
         with duckdb.connect(str(tmp_path/f"{name}.db")) as db:
             cli.init_schema(db); before = ingest(db,[meta,noise,old[0],noise,old[1],old[2],noise,*old[3:]]); db.execute(clock); after = ingest(db,[*rows,*({**r,"timestamp":r["timestamp"].replace("T00","T10")} for r in new)])
             assert [r[:2] for r in after[0]]==[*(r[:2] for r in before[0]),*(r[:2] for r in after[0][4:])] and [r[1] for r in after[0][4:]]==["continue","go on","third"], name
+    with duckdb.connect(str(tmp_path/"mostly dropped.db")) as db:  # only the first message is left, so order cannot tell the new "continue" from the old one
+        cli.init_schema(db); before = ingest(db,[meta,*old]); assert [r[1] for r in ingest(db,[meta,noise,old[0],*new])[0]]==[*(r[1] for r in before[0]),"continue","go on","third"]
     with duckdb.connect(str(tmp_path/"twice.db")) as db:  # renumbered twice, and the same text lands on the same line again
         cli.init_schema(db); ingest(db,[meta,*[noise]*9,*old]); first = ingest(db,[meta,*old,said(6,"user","continue")]); second = ingest(db,[meta,old[0],*old[3:],said(6,"user","continue"),noise,said(7,"user","continue")])
         assert second[0][:5]==first[0] and [r[1] for r in second[0]]==["go","first","continue","second","continue","continue"]
