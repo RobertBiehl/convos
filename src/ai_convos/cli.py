@@ -1196,11 +1196,13 @@ def parse_claude_code(projects_dir: Path, files: list[Path] | None = None, bindi
 
 def codex_lines(items,stored):  # Codex renumbers the lines of an old transcript: align its messages (line, role, time, text hash, provider id) with the archived ones in order, by time and text, then text, then line or time
     known,found=(known:={row[4]:n for n,row in enumerate(stored) if row[4]}),{n:known[x[4]] for n,x in enumerate(items) if x[4] in known}
+    times,last=(times:={}),max((row[2] for row in stored if row[2] and not times.setdefault(row[1:4:2],[]).append(row[2])),default=None)
+    late={n for n,x in enumerate(items) if x[2] and last and x[2]>last} if any(abs(x[2]-t)<timedelta(minutes=1) for x in items if x[2] for t in times.get(x[1:4:2],())) else set()  # new, even if it repeats an old text; only when both clocks agree on some message: v0.11.5 stored local time
     for step in range(3):
         key=(lambda x:x[1:4],lambda x:x[1:4:2],lambda x:x[:1] if all(items[n][0]==stored[m][0] for n,m in found.items()) else x[1:3] if x[2] else x)[step]
         ends,used=[(-1,-1),*itertools.accumulate(sorted(found.items()),lambda a,b:b if b[1]>a[1] else a,initial=(-1,-1)),(len(items),len(stored))],set(found.values())
         for (a,b),(c,d) in itertools.pairwise(dict.fromkeys(ends)):
-            new,old=[n for n in range(a+1,c) if n not in found],[m for m in range(b+1,d) if m not in used]
+            new,old=[n for n in range(a+1,c) if n not in found and n not in late],[m for m in range(b+1,d) if m not in used]
             found|={new[x+k]:old[y+k] for x,y,size in difflib.SequenceMatcher(None,[key(items[n]) for n in new],[key(stored[m]) for m in old],False).get_matching_blocks() for k in range(size)}
     return {items[n][0]:stored[m] for n,m in found.items()}
 
@@ -1215,7 +1217,7 @@ def parse_codex_session(jsonl: Path, bindings=None) -> dict | None:
     extract_msg_text,model_at=lambda p:"\n".join(b["text"] for b in p.get("content",[]) if isinstance(b,dict) and b.get("type") in ("input_text","output_text","text") and b.get("text")),lambda i:next((m for j,m in reversed(contexts) if j<=i),None)
     said,stored=(said:={i:(i,p["role"],(at:=timestamps.get(i)) and at.replace(tzinfo=None),hashlib.md5(extract_msg_text(p).strip().encode(errors="replace")).hexdigest(),p.get("id")) for i,p in items if p.get("type")=="message"}),(bindings or {}).get((src,cid,"stored"),[])
     found,known,taken=(found:=codex_lines([*said.values()],stored)),sorted(found),{row[5] for row in stored}
-    line=lambda i:i+found[k:=known[max(bisect.bisect_right(known,i)-1,0)]][0]-k if known else i  # the archived numbering, continued after the last archived message
+    line=lambda i:i if not stored else stored[-1][0]+i-(known[-1] if known else -1) if i>(known[-1] if known else -1) else i+found[k:=known[max(bisect.bisect_right(known,i)-1,0)]][0]-k  # the archived numbering, continued after the last archived message
     message_id=lambda i:found[i][5] if i in found else provider_message_id(src,cid,i,said[i][4],bindings or {}) if not stored else gen_id(src,f"message:{cid}:{said[i][4]}") if said[i][4] else gen_id(src,f"{cid}:{i}") if line(i)==i and gen_id(src,f"{cid}:{i}") not in taken else next(new for n in itertools.count() if (new:=gen_id(src,f"{cid}:{i}:{said[i][3]}"+(f":{n}" if n else ""))) not in taken)
     def image(i,j,b):
         url,data,head,encoded=(url:=b["image_url"]),(data:=url.startswith("data:")),*(url.split(",",1) if data else ("",""))
