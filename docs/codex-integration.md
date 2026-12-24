@@ -31,9 +31,9 @@ older forks copied. Sync does not read an imported transcript again once it is
 compressed, not after a parser change and not with `--full`.
 
 Resuming such a session makes Codex append to the renumbered transcript, and then convos
-must read it again. It recognizes an archived message by its provider id, else by role,
-time, and text, else by role and text, and then by role and time (by its line, if the
-lines were not renumbered). A recognized message
+must read it again. It aligns the transcript with the archived messages in order: by
+provider id, then by role, time, and text, then by role and text, and last by role and
+time (by line, if the lines were not renumbered). A recognized message
 keeps its id and its archived `provider_index`; new lines continue the archived numbering.
 So a resumed session adds only its new messages.
 
