@@ -27,10 +27,15 @@ that was never imported is read from the compressed file. Python before 3.14 rea
 through `backports.zstd`.
 
 Codex also renumbers the lines of those transcripts, and drops the parent history that
-older forks copied. Messages without a provider id are identified by their line number,
-so reading an imported transcript again would store its messages twice. Sync therefore
-never reads an imported transcript again once it is compressed, not after a parser
-change and not with `--full`.
+older forks copied. Sync does not read an imported transcript again once it is
+compressed, not after a parser change and not with `--full`.
+
+Resuming such a session makes Codex append to the renumbered transcript, and then convos
+must read it again. It recognizes an archived message by its provider id, else by role,
+time, and text, else by role and text, and then by role and time (by its line, if the
+lines were not renumbered). A recognized message
+keeps its id and its archived `provider_index`; new lines continue the archived numbering.
+So a resumed session adds only its new messages.
 
 ## Session Files
 
