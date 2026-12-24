@@ -976,13 +976,15 @@ UPDATE fts_main_messages.stats SET num_docs=(SELECT count(*) FROM fts_main_messa
 UPDATE retrieval_state SET fts_generation={1},messages_generation={2} WHERE singleton"""
 def _fts_step(conn,batch): return conn.execute("SELECT r.fts_generation,coalesce(max(g) FILTER (n<=?),min(g)),max(g) FROM retrieval_state r,(SELECT generation g,sum(count(*)) OVER (ORDER BY generation) n FROM archive_changes WHERE kind='messages' AND generation>(SELECT fts_generation FROM retrieval_state) GROUP BY generation) WHERE r.messages_generation<>r.fts_generation AND r.fts_definition_hash=? AND EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name='fts_main_messages') GROUP BY ALL",(batch,_FTS_DEF)).fetchone()  # indexed, next and last logged generation; None: current, or not an index this build can extend
 def index_messages(pulse,batch=1024,path=None):  # after an import committed: extend the index in short transactions; True while messages still wait
-    with _core(path,True,purpose="fts.plan") as conn: end,left=time.monotonic()+HOOK_DRAIN_SECONDS,bool(_fts_step(conn,batch))
-    while left and time.monotonic()<end:
-        with _core(path,purpose="fts.write") as conn:
-            if step:=_fts_step(conn,batch):
-                with (load_fts(conn),_transaction(conn))[1]: conn.execute(_FTS_STEP.format(*step))
-        left=(pulse("indexing messages"),archive_yield(path),bool(step) and step[1]<step[2])[-1]
-    return left
+    try:
+        with _core(path,True,purpose="fts.plan") as conn: end,left=time.monotonic()+HOOK_DRAIN_SECONDS,bool(_fts_step(conn,batch))
+        while left and time.monotonic()<end:
+            with _core(path,purpose="fts.write") as conn:
+                if step:=_fts_step(conn,batch):
+                    with (load_fts(conn),_transaction(conn))[1]: conn.execute(_FTS_STEP.format(*step))
+            left=(pulse("indexing messages"),archive_yield(path),bool(step) and step[1]<step[2])[-1]
+        return left
+    except Exception as error: return log_parse_error("Search index pending; imports are committed",error)
 
 def ensure_db_ready(conn): return (lambda tables:True if "messages" in tables and "core_schema" in tables and (conn.execute("SELECT version FROM core_schema WHERE singleton").fetchone() or [0])[0]==CORE_VERSION and not conn.execute("SELECT 1 FROM core_migrations WHERE name<>'git_identity'").fetchone() else typer.echo("Database initialization or migration required. Run `convos sync`.",err=True))({r[0] for r in conn.execute("SELECT table_name FROM information_schema.tables WHERE table_schema='main'").fetchall()})
 
@@ -1516,8 +1518,7 @@ def drain_hooks(embed=False, local_only=False,block=False,provenance=False,out=N
             with operation_lock(HOOK_DIR/".lock","hooks.queue"):
                 (state.update((key,snap) for _,key,snap,_ in done),atomic_json(HOOK_TAIL,tails),atomic_json(HOOK_STATE,state),[retry_hook(work) for work,_ in rest],[work.unlink(missing_ok=True) for work,*_ in done])
         if DB_PATH.exists() and (done or provenance or previous.get("provenance_pending")):
-            try: resume=index_messages(pulse)
-            except Exception as error: log_parse_error("Search index pending; hook imports are committed",error)
+            resume=index_messages(pulse)
             with _core(read_only=True,purpose="hooks.provenance.plan") as conn: before=conn.execute("SELECT count(*) FROM provenance.pending").fetchone()[0]
             try:
                 if before: (pulse("capturing provenance batch"),capture_provenance(edit_ids=[],conversation_ids=[],source="hooks",strict=False))

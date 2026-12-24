@@ -48,6 +48,15 @@ def test_idle_pass_skips_relay_pulls_git_and_archive_reopens(tmp_path,monkeypatc
     assert dict(ops)=={"state":2} and counted["git"]==0 and counted["connections"]<=7  # b34: 18 relay calls, 12 git runs, 12 archive connections
 
 
+def test_an_unchanged_pass_finishes_the_search_index_an_earlier_pass_left_behind(tmp_path,monkeypatch):
+    server=server_connect(tmp_path/"server.db"); monkeypatch.setattr(remote,"request",transport(server)); monkeypatch.setattr(remote,"drain_hooks",lambda:None)
+    a=tmp_path/"a"; monkeypatch.setenv("CONVOS_PROJECT_ROOT",str(a)); remote.setup_client("http://server","alice",root=a); write_archive(a/"data/convos.db","first")
+    behind=lambda:duckdb.connect(str(a/"data/convos.db"),read_only=True).execute("SELECT messages_generation>fts_generation FROM retrieval_state").fetchone()[0]
+    with core._core(a/"data/convos.db",purpose="test.fts") as db: core.rebuild_fts_index(db); db.execute("INSERT INTO messages(id,conversation_id,role,content) SELECT 'late',id,'user','late needle' FROM conversations LIMIT 1"); core._archive_touch(db,[("messages","late")])
+    with monkeypatch.context() as m: m.setattr(remote,"index_messages",lambda *x,**k:True); remote.sync_once(a)  # out of time: messages still wait
+    assert behind(); remote.sync_once(a); assert not behind()
+
+
 def test_scheduled_sync_skips_the_state_integrity_check_and_yields_when_busy(tmp_path,monkeypatch):
     from typer.testing import CliRunner
     server,checks=server_connect(tmp_path/"server.db"),[]

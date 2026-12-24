@@ -402,3 +402,6 @@ def test_a_captured_message_is_ranked_without_a_rebuild(tmp_path,monkeypatch):
     with cli._core(purpose="test.fts.init",ready=True) as conn: conn.execute("INSERT INTO conversations(id,source) VALUES ('c','test')"); cli.rebuild_fts_index(conn); conn.execute("INSERT INTO messages(id,conversation_id,role,content) VALUES ('one','c','user','needle in a long haystack of other words'),('two','c','user','needle needle')"); cli._archive_touch(conn,[("messages","one"),("messages","two")])
     cli.drain_hooks(provenance=True); result=CliRunner().invoke(cli.app,["search","needle","-f","json"]); rows=json.loads(result.stdout)
     assert result.stderr=="" and rows[0]["message_id"]=="two" and rows[0]["score"]!=1.0
+    with cli._core(purpose="test.fts.more") as conn: conn.execute("INSERT INTO messages(id,conversation_id,role,content) VALUES ('three','c','user','more')"); cli._archive_touch(conn,[("messages","three")])
+    with monkeypatch.context() as m: m.setattr(cli,"load_fts",lambda *a,**k:(_ for _ in ()).throw(ValueError("no extension"))); assert not cli.index_messages(lambda stage:None)  # sync and relay passes have committed their imports by now: a missing extension must not fail them
+    assert not cli.index_messages(lambda stage:None) and not cli._fts_ro()[1]=="scan"
