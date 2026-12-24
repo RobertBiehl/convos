@@ -1815,7 +1815,8 @@ def install_hooks(remove: bool = typer.Option(False, "--remove"), status: bool =
         else:
             data,n=planned
             atomic_json(path,data)
-        off=status and source=="codex" and (config:=path.with_name("config.toml")).is_file() and any(tomllib.loads(config.read_text()).get("hooks",{}).get("state",{}).get(f"{path}:stop:{i}:{j}",{}).get("enabled") is False for i,g in enumerate(data.get("hooks",{}).get("Stop",[])) for j,h in enumerate(g.get("hooks",[])) if h.get("command")==expected)  # Codex keeps its own on/off switch per hook position
+        states=status and source=="codex" and (config:=path.with_name("config.toml")).is_file() and safe_parse(f"codex config {config}",lambda:tomllib.loads(config.read_text()).get("hooks",{}).get("state",{})) or {}
+        off=states and any(states.get(f"{where}:stop:{i}:{j}",{}).get("enabled") is False for where in {path,path.resolve()} for i,g in enumerate(data.get("hooks",{}).get("Stop",[])) for j,h in enumerate(g.get("hooks",[])) if h.get("command")==expected)  # Codex keeps its own on/off switch per hook position
         typer.echo(f"{source}: {n} hook{'s' if n != 1 else ''}{' installed' if not status and not remove else ''} ({path})" + ("; repair: convos install-hooks" if status and n != len(events) else "; switched off in Codex, so new sessions are not captured; repair: turn it on in Codex with /hooks, then run convos sync" if off else ""))
     if not status and not remove: typer.echo("Start a new agent session; in Codex, review the user hook with `/hooks`.")
 
