@@ -1195,7 +1195,8 @@ def _parse_sessions(paths,parser,bindings):
 def parse_claude_code(projects_dir: Path, files: list[Path] | None = None, bindings=None) -> ParseResult: return _parse_sessions(files or projects_dir.rglob("*.jsonl"),parse_claude_code_session,bindings)
 
 def codex_lines(items,stored):  # Codex renumbers the lines of an old transcript: recognize an archived message (line, role, time, text hash, provider id, message id) by what it says before where it is
-    known,found=(known:={row[4]:row for row in stored if row[4]}),{x[0]:known[x[4]] for x in items if x[4] in known}
+    known,found,last=(known:={row[4]:row for row in stored if row[4]}),{x[0]:known[x[4]] for x in items if x[4] in known},max((row[2] for row in stored if row[2]),default=None)
+    items=[x for x in items if not (last and x[2] and x[2]>last)]  # newer than the archive: a new message, even if it repeats an old text
     for key in (lambda x:x[:4],lambda x:x[1:4],lambda x:x[1:4:2],lambda x:x[:1] if all(line==row[0] for line,row in found.items()) else x[1:3] if x[2] else x):
         used,pool=set(found.values()),{}
         for row in stored: row in used or pool.setdefault(key(row),[]).append(row)
