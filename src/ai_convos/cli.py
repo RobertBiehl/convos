@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import base64, click, contextlib, csv, duckdb, fcntl, getpass, graphlib, hashlib, itertools, json, mmap, os, random, re, shlex, shutil, signal, site, sqlite3, ssl, subprocess, sys, sysconfig, tempfile, threading, time, typer, urllib.error, urllib.parse, urllib.request, zipfile
+import base64, click, contextlib, csv, duckdb, fcntl, getpass, graphlib, hashlib, itertools, json, mmap, os, random, re, shlex, shutil, signal, site, sqlite3, ssl, subprocess, sys, sysconfig, tempfile, threading, time, tomllib, typer, urllib.error, urllib.parse, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -1748,7 +1748,8 @@ def install_hooks(remove: bool = typer.Option(False, "--remove"), status: bool =
         else:
             data,n=planned
             atomic_json(path,data)
-        typer.echo(f"{source}: {n} hook{'s' if n != 1 else ''}{' installed' if not status and not remove else ''} ({path})" + ("; repair: convos install-hooks" if status and n != len(events) else ""))
+        off=status and source=="codex" and (config:=path.with_name("config.toml")).is_file() and any(tomllib.loads(config.read_text()).get("hooks",{}).get("state",{}).get(f"{path}:stop:{i}:{j}",{}).get("enabled") is False for i,g in enumerate(data.get("hooks",{}).get("Stop",[])) for j,h in enumerate(g.get("hooks",[])) if h.get("command")==expected)  # Codex keeps its own on/off switch per hook position
+        typer.echo(f"{source}: {n} hook{'s' if n != 1 else ''}{' installed' if not status and not remove else ''} ({path})" + ("; repair: convos install-hooks" if status and n != len(events) else "; switched off in Codex, so new sessions are not captured; repair: turn it on in Codex with /hooks, then run convos sync" if off else ""))
     if not status and not remove: typer.echo("Start a new agent session; in Codex, review the user hook with `/hooks`.")
 
 def export(output: Path, fmt: str = typer.Option("json", "-f"), source: str|None = typer.Option(None, "-s")):
