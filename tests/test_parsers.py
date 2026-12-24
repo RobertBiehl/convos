@@ -1141,3 +1141,27 @@ class TestInstallSkills:
                  tmp_path / "custom-claude" / "skills" / "convos" / "SKILL.md",
                  tmp_path / "custom-ag" / "skills" / "convos" / "SKILL.md"]
         assert all(d.read_text() == src.read_text() for d in dests)
+
+
+def test_resumed_codex_transcript_with_renumbered_lines_adds_only_its_new_messages(tmp_path):
+    """Codex rewrites an old transcript with other line numbers before it appends to it; archived rows must neither repeat nor take another message's text."""
+    import duckdb; from ai_convos import cli
+    path, noise = tmp_path/"s.jsonl", {"type":"event_msg","payload":{}}
+    said = lambda s,role,text,**extra: {"timestamp":f"2026-01-01T00:00:{s:02d}Z","type":"response_item","payload":{"type":"message","role":role,"content":[{"type":"input_text","text":text}],**extra}}
+    image = {"type":"input_image","image_url":"data:image/png;base64,YWJj"}
+    meta, tool = {"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s"}}, {"timestamp":"2026-01-01T00:00:03Z","type":"response_item","payload":{"type":"function_call","name":"old","arguments":"{}"}}
+    old = [said(1,"user","go"),said(2,"assistant","first"),tool,said(4,"user","continue"),said(5,"assistant","second")]; old[0]["payload"]["content"].append(image)
+    new = [said(6,"user","continue"),said(7,"user","go on",id="u1"),said(8,"assistant","third",id="a1")]; new[1]["payload"]["content"].append(image)
+    def ingest(db, events):
+        path.write_text("\n".join(map(json.dumps,events))); s = cli.parse_codex_session(path,cli.session_bindings(db)); r = cli.ParseResult(convs=[s["conv"]],msgs=s["msgs"],tools=s["tools"],attachs=s["attachs"]); cli.prepare_result(r); cli.upsert(db,r)
+        return [db.execute(q).fetchall() for q in ("SELECT id,content,metadata FROM messages ORDER BY CAST(metadata->>'provider_index' AS INT)","SELECT id,message_id FROM tool_calls","SELECT id,message_id FROM attachments ORDER BY id")]
+    for name, renumbered in (("shorter",[meta,*old]),("longer",[meta,*[noise]*9,*old]),("copied prefix dropped",[meta,*old[2:]])):
+        with duckdb.connect(str(tmp_path/f"{name}.db")) as db:
+            cli.init_schema(db); before = ingest(db,[meta,noise,old[0],noise,old[1],old[2],noise,*old[3:]])
+            assert ingest(db,renumbered)==before or name=="copied prefix dropped", name
+            after = ingest(db,[*renumbered,*new])
+            assert after[0][:4]==before[0] and [r[1] for r in after[0][4:]]==["continue","go on","third"], name
+            assert after[1]==before[1] or name=="copied prefix dropped", name
+            assert set(before[2])<set(after[2]) and len(after[2])==2 and ingest(db,[*renumbered,*new])==after, name
+            revised = ingest(db,[*renumbered[:-1],said(5,"assistant","second, revised"),*new])[0]; assert len(revised)==len(after[0])+1 and dict(r[:2] for r in revised)[before[0][3][0]]=="second, revised", name
+            assert ingest(db,[*renumbered[:-1],said(5,"assistant","second, revised"),*new])[0]==revised, name

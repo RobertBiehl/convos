@@ -366,6 +366,13 @@ def test_archived_fork_gets_its_boundary_from_a_renumbered_transcript(hooks,monk
     with cli._core(read_only=True,purpose="test.boundary") as db:
         assert db.execute("SELECT id,content,metadata FROM messages ORDER BY id").fetchall()==before
         assert sorted(r[0] for r in db.execute("SELECT m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT)>=TRY_CAST(json_extract_string(c.metadata,'$.fork_boundary') AS BIGINT)").fetchall())==["did it","do it"]
+    later=lambda second,*rows:[{"timestamp":f"2026-01-02T00:00:{second:02d}Z",**r} for r in rows]; own+=later(1,turn("c2"),say("user","and this"),say("assistant","done"))  # the user resumes the renumbered fork, once with the parent transcript in place and once without it
+    for sync,added in (("parent present",2),("parent gone",3)):
+        write(child,[meta(child,forked_from_id=parent),*inherited[3:],*own]); cli.sync(False,300,False,True,False,False,True)
+        with cli._core(read_only=True,purpose="test.resumed") as db:
+            assert db.execute("SELECT id,content,metadata FROM messages WHERE id IN (SELECT UNNEST(?)) ORDER BY id",[[r[0] for r in before]]).fetchall()==before and db.execute("SELECT count(*) FROM messages").fetchone()[0]==len(before)+added, sync
+            assert sorted(r[0] for r in db.execute("SELECT m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT)>=TRY_CAST(json_extract_string(c.metadata,'$.fork_boundary') AS BIGINT)").fetchall())==sorted(r["payload"]["content"][0]["text"] for r in own if r["type"]=="response_item"), sync
+        (sessions/f"rollout-{parent}.jsonl").unlink(missing_ok=True); own+=later(2,turn("c3"),say("user","one more"))
 
 def test_explicit_drain_is_idempotent_and_preserves_truncated_rewritten_history(hooks):
     sessions, data = hooks; path = sessions/"s.jsonl"; runner = CliRunner(); transcript(path); enqueue(path)
