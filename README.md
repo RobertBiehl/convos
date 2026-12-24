@@ -288,7 +288,6 @@ comparison, archive-statistics, and prompt-to-change query recipes.
 ```bash
 convos init
 convos sync                  # optional ChatGPT, Claude web, and export backfill
-convos fts                   # refresh BM25 after imports
 convos doctor
 convos search "one-line fix" -s claude-code -n 10
 convos query "duplicate-job bug after restart"
@@ -311,7 +310,7 @@ convos search "shadow pass" --flat                # one row per conversation ins
 convos read f2b9c5a9 -n 20 -f jsonl              # bounded recent context from one result
 convos embed --limit 1000                         # explicitly backfill a bounded batch
 convos query "the quick fix that needed a migration" # hybrid: BM25 + embeddings + RRF
-convos fts                                        # explicitly refresh BM25 after imports
+convos fts                                        # rebuild the whole BM25 index
 convos backup                                     # database plus retained attachment bodies
 ```
 
@@ -324,9 +323,9 @@ replace the deferred custom query language.
 
 Semantic search is included by default on macOS. Run `convos embed` after install to
 backfill embeddings with a progress bar. `search` and `query` never ingest,
-reindex, or embed as a side effect. When BM25 is stale they use a complete
-literal scan and warn on stderr; run `convos fts` for BM25 ranking and
-`convos embed` for semantic coverage. macOS uses the 768-dimensional
+reindex, or embed as a side effect. Imports keep the BM25 index current; while it
+catches up, they use a complete literal scan and warn on stderr. Run `convos embed`
+for semantic coverage. macOS uses the 768-dimensional
 `embeddinggemma-300m-qat-q8_0` model through llama.cpp; Linux has no default
 semantic runtime. The archive stores
 the exact active profile and atomically queues a full rebuild before a different
@@ -378,9 +377,9 @@ hook through `/hooks`; after the first completed turn, `convos doctor` should
 show a recent `ingest: ... last=...` timestamp.
 
 Hooks enqueue only the local transcript path and file metadata, then return
-immediately. A coalescing background drain parses and upserts the transcript;
-retrieval commands only read committed archive state. `convos fts` explicitly
-rebuilds BM25, and `convos embed [--limit N]` explicitly computes missing
+immediately. A coalescing background drain parses and upserts the transcript and
+adds it to the BM25 index; retrieval commands only read committed archive state.
+`convos fts` explicitly rebuilds that index, and `convos embed [--limit N]` explicitly computes missing
 vectors without holding DuckDB during model inference. `sync` remains the
 reconciliation path for missed local events, web
 providers, pre-hook sessions, and imports rather than a routine local update.

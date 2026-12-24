@@ -15,7 +15,7 @@ gate below are acceptance criteria, not additional tasks.
 | Status | Task |
 | --- | --- |
 | Done | Make `search` and `query` read-only and immediately bounded: no hook draining, FTS rebuild, or backlog embedding; rank distinct conversations before applying limits; revalidate strict semantic coverage in the result snapshot. |
-| Done | Make FTS freshness authoritative in DuckDB, exclude superseded history from lexical and semantic retrieval, report the effective BM25-or-scan mode, and reserve rebuilds for explicit `convos fts`. |
+| Done | Make FTS freshness authoritative in DuckDB, exclude superseded history from lexical and semantic retrieval, report the effective BM25-or-scan mode, keep the index current from the change log after every import, and reserve full rebuilds for explicit `convos fts`. |
 | Done | Make local and migration backups complete by default: include active, conflict-retained, and legacy attachment bodies; verify and fsync copied bytes; publish only a byte-identical database; make interrupted retries recoverable. |
 | Done | Freeze `search` and `query` JSON/JSONL row fields and types, including empty results; keep diagnostics on stderr and make unavailable archives, failed maintenance, missing backups, and strict incomplete retrieval fail nonzero. |
 | Done | Route core and Remote DuckDB opens through one canonical-path lock gateway; durably prepare encrypted replica batches outside DuckDB and atomically publish them under a final generation check; merge concurrent config refreshes, revalidate sharing before publication, and serialize SQLite state cutover. |

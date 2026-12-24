@@ -1,5 +1,5 @@
 """Tests for the hybrid BM25 + vector RRF search pipeline."""
-import json
+import json, random
 import duckdb, pytest
 from typer.testing import CliRunner
 from ai_convos import cli
@@ -379,3 +379,26 @@ def test_export_parameterizes_source_and_path(tmp_path, monkeypatch):
 def test_json_export_retains_and_labels_unconfirmed_edits(tmp_path,monkeypatch):
     db=tmp_path/"test.db"; monkeypatch.setattr(cli,"DB_PATH",db); monkeypatch.setattr(cli,"DATA_DIR",tmp_path); conn=duckdb.connect(str(db)); cli.init_schema(conn); conn.execute("INSERT INTO conversations(id,source,metadata) VALUES ('c','codex','{}'); INSERT INTO messages(id,conversation_id,role,metadata) VALUES ('m','c','assistant','{}'); INSERT INTO file_edits VALUES ('ok','m','a.py','write','a',NULL,NULL),('bad','m','b.py','write','b',NULL,NULL); INSERT INTO provenance.file_edit_evidence VALUES ('ok','confirmed','provider_success','t1'),('bad','invalid','provider_failure','t2')"); conn.close(); out=tmp_path/"export.json"; result=CliRunner().invoke(cli.app,["export",str(out)])
     assert result.exit_code==0 and [(e["file"],e["evidence_status"],e["tool_call_id"]) for e in __import__("json").loads(out.read_text())[0]["file_edits"]]==[("b.py","invalid","t2"),("a.py","confirmed","t1")]
+
+
+def test_indexing_logged_changes_equals_a_fresh_index(tmp_path,monkeypatch):
+    db=tmp_path/"test.db"; monkeypatch.setattr(cli,"DB_PATH",db); monkeypatch.setattr(cli,"DATA_DIR",tmp_path); rng=random.Random(3)
+    words=["apple","apples","running","ran","the","and","caf\u00e9","x9","deploy","Relay's","\u6771\u4eac","index"]; text=lambda:rng.choice([None,"","...",*[" ".join(rng.choices(words,k=rng.randint(1,30))) for _ in range(6)]])
+    with cli._core(purpose="test.fts.init",ready=True) as conn: conn.execute("INSERT INTO conversations(id,source) VALUES ('c','test')"); cli.rebuild_fts_index(conn)
+    def index(conn): return conn.execute("SELECT num_docs,avgdl FROM fts_main_messages.stats").fetchall(),conn.execute("SELECT term,df FROM fts_main_messages.dict WHERE df>0 ORDER BY term").fetchall(),conn.execute("SELECT name,len FROM fts_main_messages.docs ORDER BY name").fetchall(),[conn.execute("SELECT id,round(fts_main_messages.match_bm25(id,?),9) s FROM messages WHERE s IS NOT NULL ORDER BY id",[q]).fetchall() for q in (*words,"apple relay deploy")]
+    for turn in range(4):
+        with cli._core(purpose="test.fts.write") as conn:
+            ids=[r[0] for r in conn.execute("SELECT id FROM messages ORDER BY id").fetchall()]; changed,gone,moved=rng.sample(ids,len(ids)//4),rng.sample(ids,len(ids)//6),rng.sample(ids,len(ids)//8)
+            for i in [*changed,*(f"m{turn}-{n}" for n in range(12))]:
+                conn.execute("INSERT OR REPLACE INTO messages(id,conversation_id,role,content,thinking) VALUES (?,'c','user',?,?)",[i,text(),text()]); rng.random()<.5 and cli._archive_touch(conn,[("messages",i)])
+            conn.execute("DELETE FROM messages WHERE id IN (SELECT UNNEST(?))",[gone]); conn.executemany("UPDATE messages SET id=? WHERE id=?",[[i+"r",i] for i in moved]) if moved else None
+            cli._archive_touch(conn,[("messages",i) for i in [*changed,*gone,*(i+"r" for i in moved),*(f"m{turn}-{n}" for n in range(12))]])
+        assert cli.index_messages(lambda _:None,7) is False
+        with cli._core(purpose="test.fts.compare") as conn: conn.execute("LOAD fts"); assert conn.execute("SELECT messages_generation=fts_generation FROM retrieval_state").fetchone()[0]; grown=index(conn); cli.rebuild_fts_index(conn) if turn==2 else conn.execute("PRAGMA create_fts_index('messages','id','content','thinking',overwrite=1)"); assert grown==index(conn)
+
+
+def test_a_captured_message_is_ranked_without_a_rebuild(tmp_path,monkeypatch):
+    db=tmp_path/"test.db"; monkeypatch.setattr(cli,"DB_PATH",db); monkeypatch.setattr(cli,"DATA_DIR",tmp_path); monkeypatch.setattr(cli,"HOOK_DIR",tmp_path/"hook_inbox"); monkeypatch.setattr(cli,"HOOK_PROGRESS",tmp_path/"hook_progress.json")
+    with cli._core(purpose="test.fts.init",ready=True) as conn: conn.execute("INSERT INTO conversations(id,source) VALUES ('c','test')"); cli.rebuild_fts_index(conn); conn.execute("INSERT INTO messages(id,conversation_id,role,content) VALUES ('one','c','user','needle in a long haystack of other words'),('two','c','user','needle needle')"); cli._archive_touch(conn,[("messages","one"),("messages","two")])
+    cli.drain_hooks(provenance=True); result=CliRunner().invoke(cli.app,["search","needle","-f","json"]); rows=json.loads(result.stdout)
+    assert result.stderr=="" and rows[0]["message_id"]=="two" and rows[0]["score"]!=1.0

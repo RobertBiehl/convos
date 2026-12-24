@@ -616,7 +616,7 @@ class C:
  def execute(self,*_): return self
  def fetchone(self): return [0]
  def fetchall(self): return []
-cli.get_db=lambda *a,**k:C(); cli.init_schema=lambda _:None; cli.drain_hooks=lambda *a,**k:cli.HOOK_DIR.mkdir(parents=True,exist_ok=True) or 0; cli.counts_by_source=lambda _:{}
+cli.get_db=lambda *a,**k:C(); cli.init_schema=lambda _:None; cli.drain_hooks=lambda *a,**k:cli.HOOK_DIR.mkdir(parents=True,exist_ok=True) or 0; cli.counts_by_source=lambda _:{}; cli.index_messages=lambda _:False
 cli.chatgpt_profiles=lambda _:[]; cli.get_cookies=lambda *_:{}
 def parsed(path):
  if path.name=="blocked.json" and os.environ.get("BLOCK")!="0": Path(os.environ["READY"]).touch(); hashlib.pbkdf2_hmac("sha256",b"x",b"y",500_000_000)
