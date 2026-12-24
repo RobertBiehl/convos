@@ -405,3 +405,15 @@ def test_a_captured_message_is_ranked_without_a_rebuild(tmp_path,monkeypatch):
     with cli._core(purpose="test.fts.more") as conn: conn.execute("INSERT INTO messages(id,conversation_id,role,content) VALUES ('three','c','user','more')"); cli._archive_touch(conn,[("messages","three")])
     with monkeypatch.context() as m: m.setattr(cli,"load_fts",lambda *a,**k:(_ for _ in ()).throw(ValueError("no extension"))); assert not cli.index_messages(lambda stage:None)  # sync and relay passes have committed their imports by now: a missing extension must not fail them
     assert not cli.index_messages(lambda stage:None) and not cli._fts_ro()[1]=="scan"
+
+
+def test_query_shows_the_best_message_of_each_conversation_in_a_family(tmp_path,monkeypatch):
+    path=tmp_path/"family.db"; monkeypatch.setattr(cli,"DB_PATH",path); monkeypatch.setattr(cli,"embed_text",lambda s,doc=False,local_only=False:_emb(1)); half=[2**-.5,2**-.5]+[0.0]*(len(_emb(1))-2)
+    with duckdb.connect(str(path)) as db:
+        cli.init_schema(db); db.execute("INSERT OR REPLACE INTO embedding_state VALUES (TRUE,?)",[json.dumps(cli.embedding_profile())])
+        db.executemany("INSERT INTO conversations(id,source,metadata) VALUES (?,'codex',?)",[(c,json.dumps(dict(session_id=c,**({} if c in ("root","other") else dict(parent_session_id="root"))))) for c in ("root","a","b","c","other")])
+        db.executemany("INSERT INTO messages(id,conversation_id,role,content,embedding,created_at) VALUES (?,?,'user',?,?,?)",[("other","other","needle needle needle",None,"2026-01-01"),("root-word","root","a needle in a very long sentence about hay and other things on the farm",None,"2026-01-01"),("root-meaning","root","sharp metal sewing tool",half,"2026-01-01"),("a","a","needle",None,"2026-01-01"),("b","b","needle",None,"2026-01-02"),("c","c","exactly this meaning",_emb(1),"2026-01-01")]); cli.rebuild_fts_index(db)
+    family=next(h for h in cli.hybrid_hits("needle") if h["root_id"]=="root"); shown=[family,*family["related"]]
+    assert "c" in [h["conversation_id"] for h in shown] and len({h["conversation_id"] for h in shown})==len(shown)==3
+    flat={h["conversation_id"]:(h["message_id"],h["related"]) for h in cli.hybrid_hits("needle",flat=True)}; assert flat["root"]==("root-meaning",[]) and len(flat)==5
+    with duckdb.connect(str(path)) as db: assert cli._lexical_ids(db,"needle",[],[],"scan",9,True)[0][0][0]=="b"  # equal scores: the newest first
