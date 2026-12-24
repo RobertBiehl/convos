@@ -1165,3 +1165,11 @@ def test_resumed_codex_transcript_with_renumbered_lines_adds_only_its_new_messag
             assert set(before[2])<set(after[2]) and len(after[2])==2 and ingest(db,[*renumbered,*new])==after, name
             revised = ingest(db,[*renumbered[:-1],said(5,"assistant","second, revised"),*new])[0]; assert len(revised)==len(after[0])+1 and dict(r[:2] for r in revised)[before[0][3][0]]=="second, revised", name
             assert ingest(db,[*renumbered[:-1],said(5,"assistant","second, revised"),*new])[0]==revised, name
+    # an archive in local time, as v0.11.5 stored it; a transcript whose times Codex moved past the archive
+    for name, rows, clock in (("local time",[meta,noise,old[0],noise,old[1],old[2],noise,*old[3:]],"UPDATE messages SET created_at=created_at-INTERVAL 8 HOUR"),("later times",[meta,*({**r,"timestamp":"2026-01-01T09:00:00Z"} for r in old)],"SELECT 1")):
+        with duckdb.connect(str(tmp_path/f"{name}.db")) as db:
+            cli.init_schema(db); before = ingest(db,[meta,noise,old[0],noise,old[1],old[2],noise,*old[3:]]); db.execute(clock); after = ingest(db,[*rows,*({**r,"timestamp":r["timestamp"].replace("T00","T10")} for r in new)])
+            assert [r[:2] for r in after[0]]==[*(r[:2] for r in before[0]),*(r[:2] for r in after[0][4:])] and [r[1] for r in after[0][4:]]==["continue","go on","third"], name
+    with duckdb.connect(str(tmp_path/"twice.db")) as db:  # renumbered twice, and the same text lands on the same line again
+        cli.init_schema(db); ingest(db,[meta,*[noise]*9,*old]); first = ingest(db,[meta,*old,said(6,"user","continue")]); second = ingest(db,[meta,old[0],*old[3:],said(6,"user","continue"),noise,said(7,"user","continue")])
+        assert second[0][:5]==first[0] and [r[1] for r in second[0]]==["go","first","continue","second","continue","continue"]
