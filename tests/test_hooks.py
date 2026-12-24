@@ -345,6 +345,35 @@ def test_missing_transcript_keeps_last_successful_input_and_archive(hooks,monkey
     assert 'missing locally' in capsys.readouterr().err
     with cli._core(read_only=True,purpose='test.retained') as db: assert db.execute('SELECT count(*) FROM messages').fetchone()==(1,)
 
+def test_compressed_codex_transcript_is_imported_once_and_never_reread(hooks,monkeypatch,capsys):
+    zstd=pytest.importorskip("compression.zstd" if sys.version_info>=(3,14) else "backports.zstd"); sessions,data=hooks; monkeypatch.setattr(cli,"STATE_PATH",data/"sync_state.json")
+    def pack(path,prefix=b""): st=path.stat(); (packed:=path.with_name(path.name+".zst")).write_bytes(zstd.compress(prefix+path.read_bytes())); os.utime(packed,ns=(st.st_atime_ns,st.st_mtime_ns)); path.unlink()
+    transcript(seen:=sessions/"seen.jsonl","seen before"); cli.sync(False,300,False,True,False,False,True)
+    transcript(late:=sessions/"late.jsonl","compressed before capture"); pack(late); pack(seen,b'{"type":"event_msg","timestamp":"2026-01-01T00:00:00Z","payload":{}}\n')  # Codex renumbers the lines when it compresses
+    monkeypatch.setattr(cli,"PARSER_EPOCH",cli.PARSER_EPOCH+1); [cli.sync(False,300,False,True,False,full,True) for full in (False,True)]
+    state=cli.load_state()["local"]["codex"]; assert set(state["files"])=={str(seen),str(late)} and not state["missing"] and not state["failed"] and "missing locally" not in capsys.readouterr().err
+    with cli._core(read_only=True,purpose="test.compressed") as db: assert sorted(r[0] for r in db.execute("SELECT content FROM messages").fetchall())==["compressed before capture","seen before"]
+
+def test_archived_fork_gets_its_boundary_from_a_renumbered_transcript(hooks,monkeypatch):
+    sessions,data=hooks; monkeypatch.setattr(cli,"STATE_PATH",data/"sync_state.json"); parent,child="11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222"
+    meta=lambda sid,**k:{"type":"session_meta","payload":{"id":sid,"cwd":"/repo",**k}}; turn=lambda i:{"type":"turn_context","payload":{"turn_id":i}}; noise={"type":"event_msg","payload":{}}; say=lambda role,t:{"type":"response_item","payload":{"type":"message","role":role,"content":[{"type":"input_text","text":t}]}}
+    def write(sid,rows): (sessions/f"rollout-{sid}.jsonl").write_text("\n".join(json.dumps({"timestamp":"2026-01-01T00:00:00Z",**r}) for r in rows))
+    inherited,own=[turn("p1"),say("user","plan it"),say("assistant","planned"),turn("p2"),say("user","delegate it")],[turn("c1"),say("user","do it"),say("assistant","did it")]
+    write(parent,[meta(parent),*inherited]); write(child,[meta(child,forked_from_id=parent,source={"subagent":{"thread_spawn":{"parent_thread_id":parent}}}),noise,noise,*inherited,*own]); cli.sync(False,300,False,True,False,False,True)
+    with cli._core(purpose="test.old.build") as db: before=db.execute("SELECT id,content,metadata FROM messages ORDER BY id").fetchall(); db.execute("UPDATE conversations SET metadata=json_merge_patch(metadata,'{\"fork_boundary\":null}')")  # as an older build left it
+    write(child,[meta(child,forked_from_id=parent),*inherited[3:],*own]); state=cli.load_state(); state.pop("forks"); state["local"]["codex"]["files"]={str(p):p.stat().st_mtime for p in sessions.glob("*.jsonl")}; cli.atomic_json(cli.STATE_PATH,state)
+    cli.sync(False,300,False,True,False,False,True)
+    with cli._core(read_only=True,purpose="test.boundary") as db:
+        assert db.execute("SELECT id,content,metadata FROM messages ORDER BY id").fetchall()==before
+        assert sorted(r[0] for r in db.execute("SELECT m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT)>=TRY_CAST(json_extract_string(c.metadata,'$.fork_boundary') AS BIGINT)").fetchall())==["did it","do it"]
+    later=lambda second,*rows:[{"timestamp":f"2026-01-02T00:00:{second:02d}Z",**r} for r in rows]; own+=later(1,turn("c2"),say("user","and this"),say("assistant","done"))  # the user resumes the renumbered fork, once with the parent transcript in place and once without it
+    for sync,added in (("parent present",2),("parent gone",3)):
+        write(child,[meta(child,forked_from_id=parent),*inherited[3:],*own]); cli.sync(False,300,False,True,False,False,True)
+        with cli._core(read_only=True,purpose="test.resumed") as db:
+            assert db.execute("SELECT id,content,metadata FROM messages WHERE id IN (SELECT UNNEST(?)) ORDER BY id",[[r[0] for r in before]]).fetchall()==before and db.execute("SELECT count(*) FROM messages").fetchone()[0]==len(before)+added, sync
+            assert sorted(r[0] for r in db.execute("SELECT m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT)>=TRY_CAST(json_extract_string(c.metadata,'$.fork_boundary') AS BIGINT)").fetchall())==sorted(r["payload"]["content"][0]["text"] for r in own if r["type"]=="response_item"), sync
+        (sessions/f"rollout-{parent}.jsonl").unlink(missing_ok=True); own+=later(2,turn("c3"),say("user","one more"))
+
 def test_explicit_drain_is_idempotent_and_preserves_truncated_rewritten_history(hooks):
     sessions, data = hooks; path = sessions/"s.jsonl"; runner = CliRunner(); transcript(path); enqueue(path)
     assert "Database not found" in runner.invoke(cli.app,["search","remember alpha"]).output and cli.drain_hooks()==1

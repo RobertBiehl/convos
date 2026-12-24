@@ -49,7 +49,7 @@ normalized to `user`; provider spellings may be retained in message metadata whe
 they carry additional meaning.
 
 `messages.metadata.provider_index` is the zero-based provider record order. Codex
-uses the JSONL event index, Claude Code uses transcript event order, Claude export
+uses the JSONL event index of the first import, Claude Code uses transcript event order, Claude export
 uses message-array order, and ChatGPT uses parent-before-child tree order with the
 provider's child ordering. It breaks timestamp ties for `read`, export, resume,
 replay, and last-role decisions; timestamps never substitute for it.
@@ -75,6 +75,26 @@ replay, and last-role decisions; timestamps never substitute for it.
 Sparse metadata omits unavailable keys rather than storing guessed values or NULL
 members. Codex currently also retains `forked_from_id` and `thread_source` as
 documented provider extensions; they do not replace the explicit parent relation.
+
+A Codex subagent spawned with forked context replays its parent's history before
+its own work. Replayed items keep the parent's turn ids, so `fork_boundary` records
+the `provider_index` of the first message in a turn whose id is absent from every
+ancestor rollout, following `forked_from_id`. Messages before it are inherited copies:
+they stay stored and readable, but discovery ranks only the copy in the session that
+authored it. The key is omitted when no ancestor rollout can be read or a turn has no
+id, so nothing is hidden without that evidence. A recorded boundary never moves back. A fork without its own turn yet has a
+boundary past its last item. For forks archived before this key existed, the next
+sync reads the transcript once: when the child's own messages there equal the last
+messages of the archived conversation, exactly and in order, the boundary is the
+`provider_index` of the first of them. Otherwise the fork stays unmarked. No message
+is imported or changed.
+
+Discovery ranks session families. A conversation's root follows exact
+`parent_session_id` links within one source; `search` and `query` return one row per
+root with up to three conversations of that family (best message each), so subagent
+hits appear under the session that spawned them. `--flat` restores one row per
+conversation. Injected `developer` and `system` prompts leave default ranking and
+stay available with `-r developer`.
 
 Normalized values have four distinct evidence states: exact values copied from the
 provider, absent values the provider did not supply, explicit provider `unknown`

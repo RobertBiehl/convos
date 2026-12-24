@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import base64, click, contextlib, csv, duckdb, fcntl, getpass, graphlib, hashlib, itertools, json, mmap, os, random, re, shlex, shutil, signal, site, sqlite3, ssl, subprocess, sys, sysconfig, tempfile, threading, time, typer, urllib.error, urllib.parse, urllib.request, zipfile
+import base64, bisect, click, contextlib, csv, difflib, duckdb, fcntl, getpass, graphlib, hashlib, importlib, itertools, json, mmap, os, random, re, shlex, shutil, signal, site, sqlite3, ssl, subprocess, sys, sysconfig, tempfile, threading, time, typer, urllib.error, urllib.parse, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -14,7 +14,7 @@ click=getattr(typer,"_click",click)
 app = typer.Typer(help="AI Conversations DB - searchable archive for Claude, ChatGPT, Codex, Muse, Antigravity, and Perplexity", pretty_exceptions_show_locals=False)
 def find_root(): return Path(r).expanduser() if (r := os.environ.get("CONVOS_PROJECT_ROOT")) else Path.home()/".convos"
 PROJECT_ROOT,DATA_DIR,DB_PATH,STATE_PATH=(root:=find_root()),(data:=root/"data"),data/"convos.db",data/"sync_state.json"
-HOOK_DIR,HOOK_STATE,HOOK_TAIL,HOOK_PROGRESS,HOOK_EMBED_DIRTY,HOOK_FTS_DIRTY,_NOISE_RE,_NOISE,HOOK_DRAIN_EVENTS,HOOK_DRAIN_SECONDS,CHATGPT_BURST,CHATGPT_RATE,PARSER_EPOCH,CORE_VERSION,ATTACHMENT_LIMIT,_FTS_DEF,OPEN_INGEST_STALE,ROW_GROUP_ROWS=DATA_DIR/"hook_inbox",DATA_DIR/"hook_state.json",DATA_DIR/"hook_tails.json",DATA_DIR/"hook_progress.json",DATA_DIR/"hook_embeddings_dirty",DATA_DIR/"hook_fts_dirty",(_NR:=r"^(Base directory for this skill:|# AGENTS\.md instructions for|The following is a <SYSTEM_MESSAGE>|<(codex_internal_context|environment_context|local-command-caveat|recommended_plugins|skill)( |>))"),f" AND NOT regexp_matches(COALESCE(content,''),'{_NR}')",8,10,20,8/15,12,20,32*1024**2,hashlib.sha256(b"messages:id:content:thinking:active-v1").hexdigest(),300,4096  # conservative web pacing stays below the observed ~200-detail failure point
+HOOK_DIR,HOOK_STATE,HOOK_TAIL,HOOK_PROGRESS,HOOK_EMBED_DIRTY,HOOK_FTS_DIRTY,_NOISE_RE,_NOISE,HOOK_DRAIN_EVENTS,HOOK_DRAIN_SECONDS,CHATGPT_BURST,CHATGPT_RATE,PARSER_EPOCH,CORE_VERSION,ATTACHMENT_LIMIT,_FTS_DEF,OPEN_INGEST_STALE,ROW_GROUP_ROWS=DATA_DIR/"hook_inbox",DATA_DIR/"hook_state.json",DATA_DIR/"hook_tails.json",DATA_DIR/"hook_progress.json",DATA_DIR/"hook_embeddings_dirty",DATA_DIR/"hook_fts_dirty",(_NR:=r"^(Base directory for this skill:|# AGENTS\.md instructions for|The following is a <SYSTEM_MESSAGE>|<(codex_internal_context|environment_context|local-command-caveat|recommended_plugins|skill)( |>))"),f" AND NOT regexp_matches(COALESCE(content,''),'{_NR}')",8,10,20,8/15,13,20,32*1024**2,hashlib.sha256(b"messages:id:content:thinking:active-v1").hexdigest(),300,4096  # conservative web pacing stays below the observed ~200-detail failure point
 _PERPLEXITY,_CHATGPT_HOSTS,_CLAUDE_HEADERS="https://www.perplexity.ai",(("https://chatgpt.com",("chatgpt.com",)),("https://chat.openai.com",("chat.openai.com","openai.com"))),{"Origin":"https://claude.ai","Referer":"https://claude.ai/","Accept":"application/json","Accept-Language":"en-US,en;q=0.9","anthropic-client-sha":"unknown","anthropic-client-version":"unknown"}
 _INJECTED_RE,MESSAGE_ORDER,MESSAGE_ORDER_DESC=r"(?s)(?:# AGENTS\.md instructions for [^\n]+\n\n<INSTRUCTIONS>\n.*\n</INSTRUCTIONS>|<(?:codex_internal_context|environment_context|local-command-caveat|recommended_plugins|skill)(?: [^>]*)?>.*</(?:codex_internal_context|environment_context|local-command-caveat|recommended_plugins|skill)>)\s*","m.created_at NULLS FIRST,TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT) NULLS LAST,m.id","m.created_at DESC NULLS LAST,TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT) DESC NULLS LAST,m.id DESC"
 
@@ -127,8 +127,11 @@ def attachment_body(data,root=None):
 
 def detect_source(path: Path): return "antigravity" if path.name in ("transcript_full.jsonl","transcript.jsonl") or path.is_dir() and ((path/"brain").is_dir() or (path/".system_generated/logs/transcript_full.jsonl").exists() or (path/".system_generated/logs/transcript.jsonl").exists()) else "muse" if path.is_dir() and (path/"session.jsonl").exists() and "runtime.session" in open(path/"session.jsonl").read(4000) else "codex" if path.is_dir() and (path/"sessions").exists() else "claude-code" if path.is_dir() else "chatgpt" if path.suffix==".zip" or "chatgpt" in path.name.lower() else "claude" if "chat_messages" in (data:=required(json.loads(path.read_text()),ValueError(f"Empty export: {path}")))[0] else "chatgpt"
 
-def stat_mtime(path: Path): return st.st_mtime if (st:=safe_parse(f"path stat {path}",Path.stat,path)) else None
-def latest_mtime(path: Path, globs: tuple[str, ...] = ("*.jsonl", "*.json", "*.zip")): return max((m for g in globs for p in path.rglob(g) if (m := stat_mtime(p)) is not None), default=0)
+# Codex compresses finished transcripts in place and keeps their mtime: x.jsonl and x.jsonl.zst are one input, always named x.jsonl.
+def transcript(path): return path if path.exists() or not (packed:=path.with_name(f"{path.name}.zst")).exists() else packed
+def transcripts(root,name="*.jsonl"): return sorted({p.with_name(p.name.removesuffix(".zst")) for glob in (name,f"{name}.zst") for p in root.rglob(glob)})
+def stat_mtime(path: Path): return st.st_mtime if (st:=safe_parse(f"path stat {path}",Path.stat,transcript(path))) else None
+def latest_mtime(path: Path, globs: tuple[str, ...] = ("*.jsonl", "*.jsonl.zst", "*.json", "*.zip")): return max((m for g in globs for p in path.rglob(g) if (m := stat_mtime(p)) is not None), default=0)
 
 _PROVENANCE_SCHEMA = """
 CREATE SCHEMA IF NOT EXISTS provenance;
@@ -724,7 +727,7 @@ def migrate_provider_ids(db):
         if target!=new: bindings.setdefault((src,new),target)
     roots=[(src,hook_root(src)) for src in ('codex','claude-code')]+[('codex',hook_root('codex').parent/'archived_sessions')]
     for src,root in roots:
-        for path in sorted(root.rglob('*.jsonl')) if root.is_dir() else []:
+        for path in transcripts(root) if root.is_dir() else []:
             events,sid=(events:=list(iter_jsonl(path))),next((e['payload'].get('id') for i,e in events if e.get('type')=='session_meta'),None) if src=='codex' else next((e.get('agentId') or e.get('sessionId') or e.get('session_id') for i,e in events if e.get('agentId') or e.get('sessionId') or e.get('session_id')),None)
             if src=='claude-code': sid=next((e['agentId'] for i,e in events if e.get('agentId')),None) or (path.stem if 'subagents' in path.parts else sid)
             if not sid or (src,sid) not in sessions: continue
@@ -867,7 +870,7 @@ def _repository_alias_migration(conn):
     return [(rid,repository_evidence({"lineage":lineage,"remotes":json.loads(remotes)})) for rid,lineage,remotes in conn.execute("SELECT id,lineage,CAST(remotes AS VARCHAR) FROM provenance.repositories WHERE lineage IS NOT NULL").fetchall() if rid not in ambiguous],ambiguous
 def session_bindings(conn,sessions=None):  # sessions: message-level bindings only for these provider sessions' conversations
     bound,scope=(bound:={(source,session):cid for source,session,cid in conn.execute("SELECT source,session_id,conversation_id FROM provider_sessions").fetchall()}),lambda q:conn.execute(q,[]) if sessions is None else conn.execute(q.replace(" WHERE "," WHERE c.id IN (SELECT UNNEST(?)) AND ",1),[[bound.get(k,gen_id(*k)) for k in sessions]])
-    return bound|{(source,'id',generated):assigned for source,generated,assigned in conn.execute('SELECT * FROM parser_id_bindings').fetchall()}|{(source,cid,'message',index):mid for source,cid,index,mid in scope("SELECT c.source,c.id,TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT),m.id FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT)>=0 AND NOT EXISTS(SELECT 1 FROM remote.row_origins o WHERE o.table_name='conversations' AND o.physical_row_id=c.id) QUALIFY count(*) OVER(PARTITION BY c.id,json_extract_string(m.metadata,'$.provider_index'))=1").fetchall()}|{(source,cid,'provider-message',uid):mid for source,cid,uid,mid in scope("SELECT c.source,c.id,json_extract_string(m.metadata,'$.provider_id'),m.id FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE json_extract_string(m.metadata,'$.provider_id') IS NOT NULL").fetchall()}|{(source,cid,'idless',index):mid for source,cid,index,mid in scope("SELECT c.source,c.id,TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT),m.id FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE json_extract_string(m.metadata,'$.provider_id') IS NULL").fetchall()}|{(source,cid,'title'):title for source,cid,title in conn.execute('SELECT source,id,title FROM conversations WHERE title IS NOT NULL').fetchall()}
+    return bound|{(source,'id',generated):assigned for source,generated,assigned in conn.execute('SELECT * FROM parser_id_bindings').fetchall()}|{(source,cid,'message',index):mid for source,cid,index,mid in scope("SELECT c.source,c.id,TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT),m.id FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT)>=0 AND NOT EXISTS(SELECT 1 FROM remote.row_origins o WHERE o.table_name='conversations' AND o.physical_row_id=c.id) QUALIFY count(*) OVER(PARTITION BY c.id,json_extract_string(m.metadata,'$.provider_index'))=1").fetchall()}|{(source,cid,'provider-message',uid):mid for source,cid,uid,mid in scope("SELECT c.source,c.id,json_extract_string(m.metadata,'$.provider_id'),m.id FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE json_extract_string(m.metadata,'$.provider_id') IS NOT NULL").fetchall()}|{(source,cid,'idless',index):mid for source,cid,index,mid in scope("SELECT c.source,c.id,TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT),m.id FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE json_extract_string(m.metadata,'$.provider_id') IS NULL").fetchall()}|{(source,cid,'title'):title for source,cid,title in conn.execute('SELECT source,id,title FROM conversations WHERE title IS NOT NULL').fetchall()}|{("codex",cid,"stored"):rows for cid,rows in scope("SELECT c.id,list((TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT),m.role,m.created_at,md5(m.content),json_extract_string(m.metadata,'$.provider_id'),m.id) ORDER BY TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT)) FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE c.source='codex' AND TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT)>=0 AND json_extract_string(m.metadata,'$.history_of') IS NULL AND NOT EXISTS(SELECT 1 FROM remote.row_origins o WHERE o.table_name='conversations' AND o.physical_row_id=c.id) GROUP BY c.id").fetchall()}|{("codex",cid,"boundary"):line for cid,line in scope("SELECT c.id,TRY_CAST(json_extract_string(c.metadata,'$.fork_boundary') AS BIGINT) FROM conversations c WHERE c.source='codex' AND json_extract_string(c.metadata,'$.fork_boundary') IS NOT NULL").fetchall()}
 
 def _rewrite_archive(conn,path,version,keep):  # DuckDB never shrinks a file: copy into a new one, swap it in, keep the old one as the backup; 4,096-row groups take up to 1.22x the used blocks
     ((new:=path.with_name(f"{path.name}.v{version}")),(wal:=new.with_name(f"{new.name}.wal")),[p.unlink(missing_ok=True) for p in (new,wal)],conn.execute("CHECKPOINT"),required((free:=shutil.disk_usage(path.parent).free)>=(need:=conn.execute("SELECT used_blocks*block_size*5//4 FROM pragma_database_size() WHERE database_name='convos'").fetchone()[0]),ValueError(f"Schema {version} rewrites the archive into a new file and needs {need/1e9:.1f} GB free next to {path}; {free/1e9:.1f} GB available. Free disk space and retry.")))
@@ -1149,7 +1152,7 @@ def parse_claude(path: Path) -> ParseResult:
     return (lambda parsed:ParseResult(convs=[p["conv"] for p in parsed],msgs=[m for p in parsed for m in p["msgs"]],tools=[t for p in parsed for t in p["tools"]],attachs=[a for p in parsed for a in p["attachs"]]))([p for idx,c in enumerate(data) if (p:=safe_parse(f"claude export conv {c.get('uuid') if isinstance(c,dict) else idx}",parse_conv,c))])
 
 def iter_jsonl(path: Path, offset=0, line=0):  # line: the index of the line that starts at byte offset
-    for i, raw in enumerate((f:=path.open("rb"),f.seek(offset))[0], start=line):
+    for i, raw in enumerate((f:=file.open("rb") if (file:=transcript(path))==path else importlib.import_module("compression.zstd" if sys.version_info>=(3,14) else "backports.zstd").open(file),f.seek(offset))[0], start=line):
         if (text:=raw.decode()).strip():  # undecodable bytes fail the whole file, as text mode did
             try: yield i,json.loads(text)
             except Exception as e: log_parse_error(f"jsonl {path} line {i+1}", e)
@@ -1191,6 +1194,26 @@ def _parse_sessions(paths,parser,bindings):
     return ParseResult(convs=[s["conv"] for s in sessions],msgs=[m for s in sessions for m in s["msgs"]],tools=[t for s in sessions for t in s["tools"]],attachs=[a for s in sessions for a in s["attachs"]],edits=[e for s in sessions for e in s["edits"]],edit_evidence=[v for s in sessions for v in s["edit_evidence"]],failed_inputs=[path for path,result in attempts if result is None],input_sessions={path:next((json.loads(s["conv"]["metadata"]).get("session_id") for s in result if s),None) for path,result in attempts if result is not None})
 def parse_claude_code(projects_dir: Path, files: list[Path] | None = None, bindings=None) -> ParseResult: return _parse_sessions(files or projects_dir.rglob("*.jsonl"),parse_claude_code_session,bindings)
 
+def codex_lines(items,stored):  # Codex renumbers the lines of an old transcript: align its messages (line, role, time, text hash, provider id) with the archived ones in order, by time and text, then text, then line or time
+    known,found=(known:={row[4]:n for n,row in enumerate(stored) if row[4]}),{n:known[x[4]] for n,x in enumerate(items) if x[4] in known}
+    times,last=(times:={}),max((row[2] for row in stored if row[2] and not times.setdefault(row[1:4:2],[]).append(row[2])),default=None)
+    late={n for n,x in enumerate(items) if x[2] and last and x[2]>last} if any(abs(x[2]-t)<timedelta(minutes=1) for x in items if x[2] for t in times.get(x[1:4:2],())) else set()  # new, even if it repeats an old text; only when both clocks agree on some message: v0.11.5 stored local time
+    for step in range(3):
+        key=(lambda x:x[1:4],lambda x:x[1:4:2],lambda x:x[:1] if all(items[n][0]==stored[m][0] for n,m in found.items()) else x[1:3] if x[2] else x)[step]
+        ends,used=[(-1,-1),*itertools.accumulate(sorted(found.items()),lambda a,b:b if b[1]>a[1] else a,initial=(-1,-1)),(len(items),len(stored))],set(found.values())
+        for (a,b),(c,d) in itertools.pairwise(dict.fromkeys(ends)):
+            new,old=[n for n in range(a+1,c) if n not in found and n not in late],[m for m in range(b+1,d) if m not in used]
+            found|={new[x+k]:old[y+k] for x,y,size in difflib.SequenceMatcher(None,[key(items[n]) for n in new],[key(stored[m]) for m in old],False).get_matching_blocks() for k in range(size)}
+    return {items[n][0]:stored[m] for n,m in found.items()}
+
+@lru_cache(maxsize=64)
+def _codex_turns(path,size):
+    events=[e for _,e in iter_jsonl(path) if e.get("type") in ("session_meta","turn_context")]
+    return frozenset(t for e in events if e["type"]=="turn_context" and (t:=e["payload"].get("turn_id"))),next((e["payload"].get("forked_from_id") for e in events if e["type"]=="session_meta"),None)
+def _inherited_turns(jsonl,fork):  # turn ids of every ancestor on disk: Codex drops from a rewritten fork the turns it had copied itself
+    home,turns,seen=next((d for d in jsonl.parents if d.name=="sessions"),None),frozenset(),set()
+    while home and fork and fork not in seen and (path:=next(iter(transcripts(home,f"*{fork}.jsonl")),None)) and (found:=safe_parse(f"codex fork parent {path}",_codex_turns,path,transcript(path).stat().st_size)): turns,seen,fork=turns|found[0],seen|{fork},found[1]
+    return turns
 def parse_codex_session(jsonl: Path, bindings=None) -> dict | None:
     events,timestamps=[],{}
     for i,e in iter_jsonl(jsonl):
@@ -1198,20 +1221,25 @@ def parse_codex_session(jsonl: Path, bindings=None) -> dict | None:
         if e.get("type") in ("session_meta","turn_context") or e.get("type")=="response_item" and isinstance(e.get("payload"),dict) and e["payload"].get("type") in ("message","function_call","function_call_output","custom_tool_call","custom_tool_call_output"): events.append((i,e))
     if not events: return None
     meta,contexts,subagent,spawn,provider_id,src,items,cid=(meta:=next((e["payload"] for _,e in events if e.get("type")=="session_meta"),{})),(contexts:=[(i,e["payload"].get("model")) for i,e in events if e.get("type")=="turn_context" and e.get("payload",{}).get("model")]),(subagent:=(meta.get("source") or {}).get("subagent") if isinstance(meta.get("source"),dict) else None),(spawn:=subagent.get("thread_spawn",{}) if isinstance(subagent,dict) else {}),(provider_id:=meta.get("id")),"codex",[(i,e["payload"]) for i,e in events if e.get("type")=="response_item"],((bindings or {}).get(("codex",provider_id)) if provider_id else None) or gen_id("codex",provider_id or jsonl.stem)
+    turns=[(i,e["payload"].get("turn_id")) for i,e in events if e.get("type")=="turn_context"]
+    fork_turns=_inherited_turns(jsonl,meta["forked_from_id"]) if meta.get("forked_from_id") and all(t for _,t in turns) else None  # exact: replayed items keep the parent's turn ids; without ids there is no evidence
     item_id=lambda recipe:(bindings or {}).get((src,'id',gen_id(src,recipe)),gen_id(src,recipe))
-    message_ids={i:p['id'] for i,p in items if p.get('type')=='message' and p.get('id')}
-    message_id=lambda i:provider_message_id(src,cid,i,message_ids.get(i),bindings or {})
     extract_msg_text,model_at=lambda p:"\n".join(b["text"] for b in p.get("content",[]) if isinstance(b,dict) and b.get("type") in ("input_text","output_text","text") and b.get("text")),lambda i:next((m for j,m in reversed(contexts) if j<=i),None)
+    said,stored=(said:={i:(i,p["role"],(at:=timestamps.get(i)) and at.replace(tzinfo=None),hashlib.md5(extract_msg_text(p).strip().encode(errors="replace")).hexdigest(),p.get("id")) for i,p in items if p.get("type")=="message"}),(bindings or {}).get((src,cid,"stored"),[])
+    found,known,taken=(found:=codex_lines([*said.values()],stored)),sorted(found),{row[5] for row in stored}
+    line=lambda i:i if not stored else stored[-1][0]+i-(known[-1] if known else -1) if i>(known[-1] if known else -1) else i+found[k:=known[max(bisect.bisect_right(known,i)-1,0)]][0]-k  # the archived numbering, continued after the last archived message
+    boundary=next((i for i,t in turns if t not in fork_turns),events[-1][0]+1) if fork_turns else None
+    message_id=lambda i:found[i][5] if i in found else provider_message_id(src,cid,i,said[i][4],bindings or {}) if not stored else gen_id(src,f"message:{cid}:{said[i][4]}") if said[i][4] else gen_id(src,f"{cid}:{i}") if line(i)==i and gen_id(src,f"{cid}:{i}") not in taken else next(new for n in itertools.count() if (new:=gen_id(src,f"{cid}:{i}:{said[i][3]}"+(f":{n}" if n else ""))) not in taken)
     def image(i,j,b):
         url,data,head,encoded=(url:=b["image_url"]),(data:=url.startswith("data:")),*(url.split(",",1) if data else ("",""))
         mime=head[5:-7] if head.startswith("data:image/") and head.endswith(";base64") else b.get("mime_type")
         required(not data or mime,ValueError("invalid Codex image data URL"))
         size,body,path,ext=len(encoded.rstrip("="))*3//4 if data else None,(body:=base64.b64decode(encoded,validate=True) if data and len(encoded)<=4*((ATTACHMENT_LIMIT+2)//3) else None),attachment_body(body) if body is not None else None,{"image/jpeg":"jpg"}.get(mime,mime.rsplit("/",1)[-1] if mime and re.fullmatch(r"image/[a-z0-9.+-]+",mime) else "bin")
-        return dict(id=item_id(f"attach:{cid}:{i}:{j}"),message_id=message_id(i),filename=f"image-{j+1}.{ext}",mime_type=mime,size=len(body) if body is not None else size,path=str(path) if path else None,url=None if data else url,created_at=timestamps.get(i))
+        return dict(id=item_id(f"attach:{cid}:{line(i)}:{j}"),message_id=message_id(i),filename=f"image-{j+1}.{ext}",mime_type=mime,size=len(body) if body is not None else size,path=str(path) if path else None,url=None if data else url,created_at=timestamps.get(i))
     def norm_args(p): return json.loads(a) if isinstance((a := p.get("arguments", {})), str) else a
 
     mitems = [(i, p, t) for i, p in items if p.get("type") == "message" and ((t := extract_msg_text(p)) or any(isinstance(b,dict) and b.get("type")=="input_image" for b in p.get("content",[])))]
-    if not (msgs := [dict(id=message_id(i), conversation_id=cid, role=p["role"], content=t.strip(), thinking=None, created_at=timestamps.get(i), model=model_at(i), metadata=json.dumps({"provider_index":i,**({"provider_id":p["id"]} if p.get("id") else {})}), parent_id=None) for i, p, t in mitems]): return None
+    if not (msgs := [dict(id=message_id(i), conversation_id=cid, role=p["role"], content=t.strip(), thinking=None, created_at=timestamps.get(i), model=model_at(i), metadata=json.dumps({"provider_index":line(i),**({"provider_id":p["id"]} if p.get("id") else {})}), parent_id=None) for i, p, t in mitems]): return None
     anchor = lambda k: message_id(next((i for i, _, _ in reversed(mitems) if i <= k), mitems[0][0]))  # function_call items are not messages; attach to nearest preceding one
 
     function_out={p.get("call_id"):p.get("output","") for _,p in items if p.get("type")=="function_call_output"}
@@ -1222,8 +1250,8 @@ def parse_codex_session(jsonl: Path, bindings=None) -> dict | None:
         if "process running with session id" in raw or "script running with cell id" in raw: return "unknown","nonterminal_result"
         if not str(outputs[call]).strip() or str(outputs[call]).strip().lower() in ("ok","{}") or re.search(r"(?:exit(?:ed with)? code|exit_code)[\"': ]+0\b|script completed|success\. updated",raw): return "confirmed","provider_success"
         return ("confirmed","provider_success") if outer=="completed" and not raw.strip('"') else ("unknown","inconclusive_result")
-    failed,tools,custom_out=(failed:=lambda out:edit_result("result",{"result":out})[0]=="invalid"),(tools:=[dict(id=item_id(f"tool:{cid}:{p.get('call_id') or i}"),message_id=anchor(i),tool_name=p["name"],input=json.dumps(args),output=json.dumps(function_out.get(p.get("call_id"),"")),status="failed" if p.get("call_id") in function_out and failed(function_out[p.get("call_id")]) else "complete" if p.get("call_id") in function_out else "pending",duration_ms=None,created_at=timestamps.get(i)) for i,p in items if p.get("type")=="function_call" and (args:=norm_args(p)) is not None]),{p.get("call_id"):p.get("output", "") for _, p in items if p.get("type") == "custom_tool_call_output"}
-    tools += [dict(id=item_id(f"tool:{cid}:{p['call_id']}") if p.get("call_id") else item_id(f"custom:{cid}:{i}"), message_id=anchor(i), tool_name=p["name"], input=json.dumps({"code":p.get("input", "")}), output=json.dumps(custom_out.get(p.get("call_id"), "")), status="failed" if any(x in json.dumps(custom_out.get(p.get("call_id"), "")).lower() for x in ("script failed","verification failed")) or re.search(r"exit code: [1-9]\d*",json.dumps(custom_out.get(p.get("call_id"), "")).lower()) else "complete" if p.get("call_id") in custom_out or p.get("status") == "completed" else p.get("status", "pending"), duration_ms=None, created_at=timestamps.get(i)) for i, p in items if p.get("type") == "custom_tool_call"]
+    failed,tools,custom_out=(failed:=lambda out:edit_result("result",{"result":out})[0]=="invalid"),(tools:=[dict(id=item_id(f"tool:{cid}:{p.get('call_id') or line(i)}"),message_id=anchor(i),tool_name=p["name"],input=json.dumps(args),output=json.dumps(function_out.get(p.get("call_id"),"")),status="failed" if p.get("call_id") in function_out and failed(function_out[p.get("call_id")]) else "complete" if p.get("call_id") in function_out else "pending",duration_ms=None,created_at=timestamps.get(i)) for i,p in items if p.get("type")=="function_call" and (args:=norm_args(p)) is not None]),{p.get("call_id"):p.get("output", "") for _, p in items if p.get("type") == "custom_tool_call_output"}
+    tools += [dict(id=item_id(f"tool:{cid}:{p['call_id']}") if p.get("call_id") else item_id(f"custom:{cid}:{line(i)}"), message_id=anchor(i), tool_name=p["name"], input=json.dumps({"code":p.get("input", "")}), output=json.dumps(custom_out.get(p.get("call_id"), "")), status="failed" if any(x in json.dumps(custom_out.get(p.get("call_id"), "")).lower() for x in ("script failed","verification failed")) or re.search(r"exit code: [1-9]\d*",json.dumps(custom_out.get(p.get("call_id"), "")).lower()) else "complete" if p.get("call_id") in custom_out or p.get("status") == "completed" else p.get("status", "pending"), duration_ms=None, created_at=timestamps.get(i)) for i, p in items if p.get("type") == "custom_tool_call"]
 
     def patch_edits(args):
         cmd,root=" ".join(cmd) if isinstance((cmd:=args.get("cmd") or args.get("command") or ""),list) else str(cmd),args.get("workdir") or meta.get("cwd") or ""
@@ -1247,11 +1275,11 @@ def parse_codex_session(jsonl: Path, bindings=None) -> dict | None:
         vals,patches=(vals:={n:v for n,s in re.findall(r"(?:const|let|var)\s+(\w+)\s*=\s*(\"(?:\\.|[^\"\\])*\")",code,re.S) if n in names and (v:=json_string(s)) is not None}),[vals[n] for n in names if n in vals]+[p for s in re.findall(r"await\s+tools\.apply_patch\(\s*(\"(?:\\.|[^\"\\])*\")\s*\)",code,re.S) if (p:=json_string(s)) is not None]
         return [e for patch in patches if "*** Begin Patch" in patch for e in patch_edits({"cmd":patch})]
 
-    candidates,evidence,edits=(candidates:=[(i,p,item_id(f"tool:{cid}:{p.get('call_id') or i}"),edit_result(p.get("call_id"),function_out),patch_edits(args)) for i,p in items if p.get("type")=="function_call" and p.get("name") in ("exec_command","shell_command","shell") and (args:=norm_args(p))]+[(i,p,(item_id(f"tool:{cid}:{p['call_id']}") if p.get("call_id") else item_id(f"custom:{cid}:{i}")),edit_result(p.get("call_id"),custom_out,p.get("status")),custom_edits(p)) for i,p in items if p.get("type")=="custom_tool_call"]),[dict(file_edit_id=item_id(f"edit:{tool}:{j}"),status=status,reason=reason,tool_call_id=tool) for i,p,tool,(status,reason),rows in candidates for j,row in enumerate(rows)],[dict(id=item_id(f"edit:{tool}:{j}"),message_id=anchor(i),file_path=fp,edit_type=op,content=c,created_at=timestamps.get(i),old_content=o) for i,p,tool,(status,reason),rows in candidates if status=="confirmed" for j,(fp,op,c,o) in enumerate(rows)]
+    candidates,evidence,edits=(candidates:=[(i,p,item_id(f"tool:{cid}:{p.get('call_id') or line(i)}"),edit_result(p.get("call_id"),function_out),patch_edits(args)) for i,p in items if p.get("type")=="function_call" and p.get("name") in ("exec_command","shell_command","shell") and (args:=norm_args(p))]+[(i,p,(item_id(f"tool:{cid}:{p['call_id']}") if p.get("call_id") else item_id(f"custom:{cid}:{line(i)}")),edit_result(p.get("call_id"),custom_out,p.get("status")),custom_edits(p)) for i,p in items if p.get("type")=="custom_tool_call"]),[dict(file_edit_id=item_id(f"edit:{tool}:{j}"),status=status,reason=reason,tool_call_id=tool) for i,p,tool,(status,reason),rows in candidates for j,row in enumerate(rows)],[dict(id=item_id(f"edit:{tool}:{j}"),message_id=anchor(i),file_path=fp,edit_type=op,content=c,created_at=timestamps.get(i),old_content=o) for i,p,tool,(status,reason),rows in candidates if status=="confirmed" for j,(fp,op,c,o) in enumerate(rows)]
 
-    return {"conv":dict(id=cid,source=src,title=(bindings or {}).get((src,cid,'title'),meta.get("cwd") or jsonl.stem),created_at=min(timestamps.values(),default=None),updated_at=max(timestamps.values(),default=None),model=next((m["model"] for m in msgs if m["role"]=="assistant" and m["model"]),None),cwd=meta.get("cwd"),git_branch=(meta.get("git") or {}).get("branch"),project_id=None,metadata=json.dumps({k:v for k,v in {"session_id":provider_id,"parent_session_id":spawn.get("parent_thread_id") or meta.get("parent_thread_id"),"session_kind":"subagent" if subagent is not None else "main","session_kind_evidence":"exact" if subagent is not None else "inferred","agent_name":spawn.get("agent_nickname") or meta.get("agent_nickname"),"agent_role":spawn.get("agent_role") or (subagent if isinstance(subagent,str) else meta.get("agent_role")),"agent_depth":spawn.get("depth"),"originator":meta.get("originator"),"client_version":meta.get("cli_version"),"capture_mode":"transcript","timestamp_basis":"utc","git_repository":(meta.get("git") or {}).get("repository_url"),"git_commit":(meta.get("git") or {}).get("commit_hash"),"forked_from_id":meta.get("forked_from_id"),"thread_source":meta.get("thread_source")}.items() if v is not None})),"msgs":msgs,"tools":tools,"attachs":[image(i,j,b) for i,p,t in mitems for j,b in enumerate(x for x in p.get("content",[]) if isinstance(x,dict) and x.get("type")=="input_image")],"edits":edits,"edit_evidence":evidence}
+    return {"conv":dict(id=cid,source=src,title=(bindings or {}).get((src,cid,'title'),meta.get("cwd") or jsonl.stem),created_at=min(timestamps.values(),default=None),updated_at=max(timestamps.values(),default=None),model=next((m["model"] for m in msgs if m["role"]=="assistant" and m["model"]),None),cwd=meta.get("cwd"),git_branch=(meta.get("git") or {}).get("branch"),project_id=None,metadata=json.dumps({k:v for k,v in {"session_id":provider_id,"parent_session_id":spawn.get("parent_thread_id") or meta.get("parent_thread_id"),"session_kind":"subagent" if subagent is not None else "main","session_kind_evidence":"exact" if subagent is not None else "inferred","agent_name":spawn.get("agent_nickname") or meta.get("agent_nickname"),"agent_role":spawn.get("agent_role") or (subagent if isinstance(subagent,str) else meta.get("agent_role")),"agent_depth":spawn.get("depth"),"originator":meta.get("originator"),"client_version":meta.get("cli_version"),"capture_mode":"transcript","timestamp_basis":"utc","git_repository":(meta.get("git") or {}).get("repository_url"),"git_commit":(meta.get("git") or {}).get("commit_hash"),"forked_from_id":meta.get("forked_from_id"),"fork_boundary":max((b for b in ((bindings or {}).get((src,cid,"boundary")),None if boundary is None else next((line(i) for i,*_ in said.values() if i>=boundary),line(boundary))) if b is not None),default=None),"thread_source":meta.get("thread_source")}.items() if v is not None})),"msgs":msgs,"tools":tools,"attachs":[image(i,j,b) for i,p,t in mitems for j,b in enumerate(x for x in p.get("content",[]) if isinstance(x,dict) and x.get("type")=="input_image")],"edits":edits,"edit_evidence":evidence}
 
-def parse_codex(codex_dir: Path, files: list[Path] | None = None, bindings=None) -> ParseResult: return _parse_sessions(files or sessions_dir.rglob("*.jsonl"),parse_codex_session,bindings) if (sessions_dir:=codex_dir/"sessions").exists() else ParseResult()
+def parse_codex(codex_dir: Path, files: list[Path] | None = None, bindings=None) -> ParseResult: return _parse_sessions(files or transcripts(sessions_dir),parse_codex_session,bindings) if (sessions_dir:=codex_dir/"sessions").exists() else ParseResult()
 def parse_muse_session(jsonl: Path, bindings=None) -> dict | None:
     recs=[(i,r) for i,r in iter_jsonl(jsonl)]
     required(sum(1 for line in jsonl.read_text().splitlines() if line.strip())==len(recs),ValueError(f"Malformed Muse session: {jsonl}"))
@@ -1454,13 +1482,13 @@ def drain_hooks(embed=False, local_only=False,block=False,provenance=False,out=N
             if n and time.monotonic()-started>=HOOK_DRAIN_SECONDS and (rest:=claims[n:]): break  # released below as ordinary events; only a dead drain's claim is retried
             try:
                 pulse(f"processing {work.name}")
-                e,path,key,st,snap=(e:=json.loads(work.read_text())),(path:=Path(e["path"])),work.stem,(st:=path.stat()),[st.st_mtime_ns,st.st_size]
+                e,path,key,st,snap=(e:=json.loads(work.read_text())),(path:=Path(e["path"])),work.stem,(st:=transcript(path).stat()),[st.st_mtime_ns,st.st_size]
                 if state.get(key)==snap and not e.get("reparse"):
                     work.unlink()
                     continue
                 start=tail if e["source"]=="claude-code" and not e.get("retry") and not e.get("reparse") and (tail:=tails.get(key)) and tail.get("offset") and jsonl_mark(path,tail["offset"])["digest"]==tail["digest"] else None  # same bytes before the offset: resume there
                 r=hook_result(e["source"],path,hook_bindings([("claude-code",start["session"])]) if start else full or (full:=hook_bindings()),start)
-                r,st2=r if r.tail or not start else hook_result(e["source"],path,full or (full:=hook_bindings())),path.stat()
+                r,st2=r if r.tail or not start else hook_result(e["source"],path,full or (full:=hook_bindings())),transcript(path).stat()
                 if snap!=[st2.st_mtime_ns,st2.st_size]:
                     with operation_lock(HOOK_DIR/".lock","hooks.queue"): retry_hook(work)
                     continue
@@ -1563,23 +1591,30 @@ def _filt(source, days, role, cwd=None, conversation=None):
     w,p=map(list,zip(*pairs)) if (pairs:=[(q,v) for v,q in ((source,"c.source = ?"),(datetime.now(timezone.utc).replace(tzinfo=None)-timedelta(days=days) if days else None,"m.created_at > ?"),(role,"m.role = ?")) if v]) else ([],[])
     if cwd: raw,resolved,w,p=(raw:=str(Path(cwd).expanduser().absolute())),(resolved:=str(Path(cwd).expanduser().resolve())),[*w,"(c.cwd=? OR starts_with(c.cwd,?) OR c.cwd=? OR starts_with(c.cwd,?))"],[*p,raw,raw.rstrip("/")+"/",resolved,resolved.rstrip("/")+"/"]
     conversation and (w.append("starts_with(c.id,?)"),p.append(conversation))
-    return w, p
+    return [*w,"NOT coalesce(TRY_CAST(json_extract_string(m.metadata,'$.provider_index') AS BIGINT)<TRY_CAST(json_extract_string(c.metadata,'$.fork_boundary') AS BIGINT),false)",*([] if role else ["m.role NOT IN ('developer','system')"])],p
 def _clip(s, n): return (s or "")[:n] + ("..." if s and len(s) > n else "")
-def _lexical_ids(conn,q,w,p,mode,n=50):
+_PARENT="p.source=c.source AND json_extract_string(p.metadata,'$.session_id')=json_extract_string(c.metadata,'$.parent_session_id')"  # exact provider parent link: conversation p is the parent session of c
+def _families(scored):  # rank root sessions (provider parent links); keep the best hit of up to 3 conversations per family
+    return f"WITH RECURSIVE up(id,cur,d) AS (SELECT id,id,0 FROM conversations UNION ALL SELECT up.id,p.id,d+1 FROM up JOIN conversations c ON c.id=up.cur JOIN conversations p ON NOT ? AND {_PARENT} WHERE d<8),roots AS (SELECT id,arg_max(cur,d) root FROM up GROUP BY id),scored AS ({scored}),best AS (SELECT s.id,s.score,r.root,s.conversation_id,s.created_at,ROW_NUMBER() OVER (PARTITION BY s.conversation_id ORDER BY s.score DESC,s.created_at DESC NULLS LAST,s.id) pick FROM scored s JOIN roots r ON r.id=s.conversation_id WHERE s.score IS NOT NULL),fam AS (SELECT *,ROW_NUMBER() OVER w k,first_value(score) OVER w top,first_value(created_at) OVER w newest FROM best WHERE pick=1 WINDOW w AS (PARTITION BY root ORDER BY score DESC,created_at DESC NULLS LAST,id)) SELECT id,score,conversation_id,root FROM fam WHERE k<=3 AND root IN (SELECT root FROM fam WHERE k=1 ORDER BY score DESC,created_at DESC NULLS LAST,root LIMIT ?) ORDER BY top DESC,newest DESC NULLS LAST,root,k"
+def _group(rows): return [(next(s for _,s,_,x in rows if x==root),root,[m for m,*_,x in rows if x==root]) for root in dict.fromkeys(r for *_,r in rows)]
+def _lexical_ids(conn,q,w,p,mode,n=50,flat=False):
     where=f"json_extract_string(m.metadata,'$.history_of') IS NULL AND (m.content IS NOT NULL OR m.thinking IS NOT NULL){_NOISE}{' AND ' + ' AND '.join(w) if w else ''}"
     if mode=="bm25":
-        rows=conn.execute(f"WITH scored AS (SELECT m.id,m.conversation_id,fts_main_messages.match_bm25(m.id,?) score FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE {where}),ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY score DESC,id) pick FROM scored WHERE score IS NOT NULL) SELECT id,score FROM ranked WHERE pick=1 ORDER BY score DESC LIMIT ?",[q]+p+[n]).fetchall()
-        return (rows,"bm25") if rows else _lexical_ids(conn,q,w,p,"scan",n)
+        rows=conn.execute(_families(f"SELECT m.id,m.conversation_id,m.created_at,fts_main_messages.match_bm25(m.id,?) score FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE {where}"),[flat,q,*p,n]).fetchall()
+        return (rows,"bm25") if rows else _lexical_ids(conn,q,w,p,"scan",n,flat)
     terms,(contains)=(terms:=list(dict.fromkeys(re.findall(r"\w+",q.lower())))),(" AND contains(lower(coalesce(m.content,'')||' '||coalesce(m.thinking,'')),?)"*len(terms))
-    return (conn.execute(f"SELECT id,score FROM (SELECT m.id,m.conversation_id,CAST(1 AS DOUBLE) score,ROW_NUMBER() OVER (PARTITION BY m.conversation_id ORDER BY m.created_at DESC NULLS LAST,m.id) pick FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE {where}{contains}) WHERE pick=1 ORDER BY id LIMIT ?",p+terms+[n]).fetchall() if terms else []),"scan"
-def _hit_rows(conn,ranked,limit):
-    order,scores,rows=(order:={mid:i for i,(mid,_) in enumerate(ranked)}),dict(ranked),conn.execute("SELECT m.id,m.role,m.content,m.thinking,m.created_at,c.title,c.source,c.id,c.cwd FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (SELECT UNNEST(?))",([*order],)).fetchall() if order else []
-    seen=set()
-    return [(scores[mid],mid,role,content,thinking,created,title,source,cid,cwd) for mid,role,content,thinking,created,title,source,cid,cwd in sorted(rows,key=lambda r:order[r[0]]) if cid not in seen and not seen.add(cid)][:limit]
-def _fmt_hit(content, ts, role, title, src, cid, cwd, q, ctx, meta):
-    p = _clip(content, ctx)
+    return (conn.execute(_families(f"SELECT m.id,m.conversation_id,m.created_at,CAST(1 AS DOUBLE) score FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE {where}{contains}"),[flat,*p,*terms,n]).fetchall() if terms else []),"scan"
+def _hit_rows(conn,groups):
+    rows,titles=({r[0]:r for r in conn.execute("SELECT m.id,m.role,m.content,m.thinking,m.created_at,c.id,c.source,c.cwd,json_extract_string(c.metadata,'$.session_kind'),json_extract_string(c.metadata,'$.agent_name'),json_extract_string(c.metadata,'$.agent_role') FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (SELECT UNNEST(?))",[[m for *_,ms in groups for m in ms]]).fetchall()},dict(conn.execute("SELECT id,title FROM conversations WHERE id IN (SELECT UNNEST(?))",[[r for _,r,_ in groups]]).fetchall())) if groups else ({},{})
+    hit=lambda mid,role,content,thinking,created,cid,source,cwd,kind,name,arole:dict(message_id=mid,role=role,content=content,thinking=thinking,created_at=created,conversation_id=cid,source=source,cwd=cwd,agent=(" ".join(filter(None,(name,arole and f"({arole})"))) or "subagent") if kind=="subagent" else None)
+    return [{**hit(*rows[ms[0]]),"score":score,"title":titles[root],"root_id":root,"related":[hit(*rows[m]) for m in ms[1:]]} for score,root,ms in groups]
+def _emit_hits(hits,fmt,ctx,thinking=None):  # thinking=None: the command has no thinking field (query)
+    clip=lambda x:{**{k:v for k,v in x.items() if k!="thinking"},"content":_clip(x["content"],ctx)}
+    return emit([{**clip(h),**({} if thinking is None else {"thinking":_clip(h["thinking"],ctx) if thinking and h["thinking"] else None}),"related":[clip(x) for x in h["related"]]} for h in hits],fmt)
+def _fmt_hit(h, q, ctx, meta):
+    p = _clip(h["content"], ctx)
     for w in q.split(): p = re.sub(f"({re.escape(w)})", r"\033[1;33m\1\033[0m", p, flags=re.I)
-    typer.echo(f"\n{'='*60}\n[{src}] {title or 'Untitled'}{f' @ {cwd}' if cwd else ''} ({cid[:8]})\n{role} @ {ts or '?'} ({meta})\n{'-'*40}\n{p}")
+    typer.echo(f"\n{'='*60}\n[{h['source']}] {h['title'] or 'Untitled'}{f' @ {h['cwd']}' if h['cwd'] else ''} ({h['root_id'][:8]})\n{f'-> {h['agent']} ({h['conversation_id'][:8]}) ' if h['agent'] else ''}{h['role']} @ {h['created_at'] or '?'} ({meta})\n{'-'*40}\n{p}"+"".join(f"\n  -> {x['agent'] or 'root'} ({x['conversation_id'][:8]}) {x['role']}: {_clip(' '.join((x['content'] or '').split()),ctx//2)}" for x in h["related"]))
 
 def emit(data,fmt): [typer.echo(json.dumps(row,default=str)) for row in data if fmt=="jsonl" and isinstance(data,list)] if fmt=="jsonl" and isinstance(data,list) else typer.echo(json.dumps(data,default=str))
 
@@ -1598,15 +1633,15 @@ def fts():
     with _core(ready=True,purpose="maintenance.fts") as conn: rebuild_fts_index(conn)
     (HOOK_FTS_DIRTY.unlink(missing_ok=True),typer.echo("FTS index ready"))
 
-def search(query: str, source: str|None = typer.Option(None, "-s"), days: int|None = typer.Option(None, "-d"), role: str|None = typer.Option(None, "-r"), cwd: Path|None = typer.Option(None, "--cwd", "-w"), conversation: str|None = typer.Option(None, "--conversation"), thinking: bool = typer.Option(False, "--thinking", "-t"), limit: int = typer.Option(20, "-n"), context: int = typer.Option(300, "-c"), fmt: str = typer.Option("text", "-f", "--format")):
+def search(query: str, source: str|None = typer.Option(None, "-s"), days: int|None = typer.Option(None, "-d"), role: str|None = typer.Option(None, "-r"), cwd: Path|None = typer.Option(None, "--cwd", "-w"), conversation: str|None = typer.Option(None, "--conversation"), thinking: bool = typer.Option(False, "--thinking", "-t"), limit: int = typer.Option(20, "-n"), context: int = typer.Option(300, "-c"), fmt: str = typer.Option("text", "-f", "--format"), flat: bool = typer.Option(False, "--flat", help="Rank every conversation separately instead of grouping subagents under their root session")):
     conn,mode=_fts_ro()
     with contextlib.closing(conn):
         w,p=_filt(source,days,role,cwd,conversation)
-        results,mode=(lambda ranked:(_hit_rows(conn,ranked[0],limit),ranked[1]))(_lexical_ids(conn,query,w,p,mode,limit))
+        results,mode=(lambda ranked:(_hit_rows(conn,_group(ranked[0])),ranked[1]))(_lexical_ids(conn,query,w,p,mode,limit,flat))
     if mode=="scan": typer.echo("FTS index is stale; using a complete lexical scan. Run `convos fts` to restore BM25 ranking.",err=True)
-    if fmt!="text": return emit([dict(message_id=mid,role=r,content=_clip(content,context),thinking=_clip(think,context) if thinking and think else None,created_at=ts,score=score,title=title,source=src,conversation_id=cid,cwd=cwd) for score,mid,r,content,think,ts,title,src,cid,cwd in results],fmt)
+    if fmt!="text": return _emit_hits(results,fmt,context,thinking)
     if not results: return typer.echo("No results")
-    [(_fmt_hit(content,ts,role,title,source,cid,cwd,query,context,f"score: {score:.2f}; lexical: {mode}"),thinking and think and typer.echo(f"\n[THINKING]\n{_clip(think,context)}")) for score,_,role,content,think,ts,title,source,cid,cwd in results]
+    [(_fmt_hit(h,query,context,f"score: {h['score']:.2f}; lexical: {mode}"),thinking and h["thinking"] and typer.echo(f"\n[THINKING]\n{_clip(h['thinking'],context)}")) for h in results]
     typer.echo(f"\n{len(results)} results")
 
 def read_cmd(conversation: str, limit: int = typer.Option(20, "-n", min=1), context: int = typer.Option(2000, "-c", min=1), around: str|None = typer.Option(None, "--around", "-a"), thinking: bool = typer.Option(False, "--thinking", "-t"), fmt: str = typer.Option("text", "-f", "--format")):
@@ -1618,13 +1653,14 @@ def read_cmd(conversation: str, limit: int = typer.Option(20, "-n", min=1), cont
         base=f"SELECT m.id,m.role,m.content,m.thinking,m.created_at,ROW_NUMBER() OVER (ORDER BY {MESSAGE_ORDER}) pos FROM messages m WHERE m.conversation_id=? AND json_extract_string(m.metadata,'$.history_of') IS NULL AND (COALESCE(m.content,'')!='' OR COALESCE(m.thinking,'')!='')"
         if around and len(mids:=conn.execute("SELECT id FROM messages WHERE conversation_id=? AND starts_with(id,?) AND json_extract_string(metadata,'$.history_of') IS NULL LIMIT 2",[cid,around]).fetchall())!=1: raise typer.Exit(typer.echo("No matching message" if not mids else "Ambiguous message prefix: "+", ".join(m[0] for m in mids),err=True) or 1)
         rows=conn.execute(f"WITH b AS ({base}),t AS (SELECT pos FROM b WHERE id=?) SELECT id,role,content,thinking,created_at FROM (SELECT b.*,abs(b.pos-t.pos) d FROM b,t ORDER BY d,b.pos LIMIT ?) ORDER BY pos",[cid,mids[0][0],limit]).fetchall() if around else conn.execute(f"SELECT id,role,content,thinking,created_at FROM ({base}) ORDER BY pos DESC LIMIT ?",[cid,limit]).fetchall()[::-1]
+        family=conn.execute(" UNION ALL ".join(f"SELECT '{k}',{x}.id,json_extract_string({x}.metadata,'$.agent_name'),json_extract_string({x}.metadata,'$.agent_role'),{x}.created_at FROM conversations c JOIN conversations p ON {_PARENT} WHERE {y}.id=?" for k,x,y in (("subagent of","p","c"),("subagents","c","p")))+" ORDER BY 1,5,2",[cid,cid]).fetchall()
     data = [dict(id=mid, role=role, content=_clip(content, context), thinking=_clip(think, context) if thinking and think else None, created_at=ts) for mid, role, content, think, ts in rows]
     if fmt!="text": return emit(data,fmt)
-    typer.echo(f"[{src}] {title or 'Untitled'}{f' @ {cwd}' if cwd else ''} ({cid})")
+    typer.echo(f"[{src}] {title or 'Untitled'}{f' @ {cwd}' if cwd else ''} ({cid})"+"".join(f"\n{k}: "+", ".join([" ".join(filter(None,(i[:8],n,r and f"({r})"))) for _,i,n,r,_ in g][:12])+(f", +{len(g)-12} more" if len(g)>12 else "") for k,g in ((k,list(g)) for k,g in itertools.groupby(family,key=lambda f:f[0]))))
     for message in data: typer.echo("\n{} @ {}\n{}{}".format(message["role"],message["created_at"] or "?",message["content"],"\n[THINKING]\n{}".format(message["thinking"]) if message["thinking"] else ""))
     typer.echo(f"\n{len(data)} messages")
 
-def hybrid_hits(q,source=None,days=None,role=None,limit=10,local_only=False,cwd=None,conversation=None,status=None,require_complete=False):
+def hybrid_hits(q,source=None,days=None,role=None,limit=10,local_only=False,cwd=None,conversation=None,status=None,require_complete=False,flat=False):
     w,p=_filt(source,days,role,cwd,conversation)
     profile,stored,error=None,None,None
     try: profile=embedding_profile()
@@ -1647,21 +1683,25 @@ def hybrid_hits(q,source=None,days=None,role=None,limit=10,local_only=False,cwd=
         stored,eligible=(conn.execute("SELECT CAST(profile AS VARCHAR) FROM embedding_state WHERE singleton").fetchone() or [None])[0],conn.execute(f"SELECT COUNT(*) {where}",p).fetchone()[0]
         valid=conn.execute(f"SELECT COUNT(*) {where} AND m.embedding IS NOT NULL AND len(m.embedding)=?",p+[profile["dimensions"]]).fetchone()[0] if profile and stored and json.loads(stored)==profile else 0
     with contextlib.closing(conn):
-        lexical,mode=_lexical_ids(conn,q,w,p,mode,limit)
-        vectors,(mids)=(vectors:=conn.execute(f"WITH scored AS (SELECT m.id,m.conversation_id,list_cosine_similarity(m.embedding,?::FLOAT[]) score {where} AND m.embedding IS NOT NULL AND len(m.embedding)=?),ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY score DESC,id) pick FROM scored) SELECT id,score FROM ranked WHERE pick=1 ORDER BY score DESC LIMIT ?",[qv]+p+[len(qv),limit]).fetchall() if qv and valid else []),([x[0] for ranked in (lexical,vectors) for x in ranked])
-        conversations,(scores)=(conversations:=dict(conn.execute("SELECT id,conversation_id FROM messages WHERE id IN (SELECT UNNEST(?))",[mids]).fetchall()) if mids else {}),({cid:sum(1/(60+rank) for ranked in (lexical,vectors) for rank,(mid,_) in enumerate(ranked,1) if conversations[mid]==cid) for cid in set(conversations.values())})
-        ranked,(rows)=(ranked:=[(min((mid for source in (lexical,vectors) for mid,_ in source if conversations[mid]==cid),key=lambda mid:min(i for source in (lexical,vectors) for i,(candidate,_) in enumerate(source) if candidate==mid)),score) for cid,score in sorted(scores.items(),key=lambda x:-x[1])]),(_hit_rows(conn,ranked,limit))
+        lexical,mode=_lexical_ids(conn,q,w,p,mode,limit,flat)
+        vectors=conn.execute(_families(f"SELECT m.id,m.conversation_id,m.created_at,list_cosine_similarity(m.embedding,?::FLOAT[]) score {where} AND m.embedding IS NOT NULL AND len(m.embedding)=?"),[flat,qv,*p,len(qv),limit]).fetchall() if qv and valid else []
+        ranks=[{root:i for i,root in enumerate(dict.fromkeys(r for *_,r in ranked),1)} for ranked in (lexical,vectors)]  # reciprocal-rank fusion over root sessions
+        scores=sorted(((sum(1/(60+rank[root]) for rank in ranks if root in rank),root) for root in ranks[0]|ranks[1]),key=lambda x:(-x[0],x[1]))[:limit]
+        votes,best=[(root,cid,m,1/(60+i)) for ranked in (vectors,lexical) for i,(m,_,cid,root) in enumerate(sorted(ranked,key=lambda x:-x[1]),1)],{}
+        weight={m:sum(v[3] for v in g) for m,g in itertools.groupby(sorted(votes,key=lambda v:v[2]),key=lambda v:v[2])}
+        for root,cid,m,_ in sorted(votes,key=lambda v:-weight[v[2]]): best.setdefault(root,{}).setdefault(cid,m)  # the best message of each conversation, best conversations first
+        rows=_hit_rows(conn,[(score,root,list(best[root].values())[:3]) for score,root in scores])
     meta=dict(lexical_mode=mode,semantic_eligible=eligible,semantic_valid=valid,semantic_coverage=valid/eligible if eligible else 1.0,semantic_error=error)
     status is not None and status.update(meta)
     if require_complete and (mode!="bm25" or valid<eligible or error): raise ValueError(f"Retrieval is incomplete: lexical={mode}, semantic={valid}/{eligible}")
-    return [dict(score=score,message_id=mid,role=role,content=content,created_at=created,title=title,source=source,conversation_id=cid,cwd=cwd) for score,mid,role,content,_,created,title,source,cid,cwd in rows]
-def query_cmd(q: str, source: str|None = typer.Option(None, "-s"), days: int|None = typer.Option(None, "-d"), role: str|None = typer.Option(None, "-r"), cwd: Path|None = typer.Option(None, "--cwd", "-w"), conversation: str|None = typer.Option(None, "--conversation"), limit: int = typer.Option(10, "-n"), context: int = typer.Option(300, "-c"), fmt: str = typer.Option("text", "-f", "--format"), require_complete: bool = typer.Option(False,"--require-complete")):
-    try: rows = hybrid_hits(q,source,days,role,limit,cwd=cwd,conversation=conversation,status=(status:={}),require_complete=require_complete)
+    return rows
+def query_cmd(q: str, source: str|None = typer.Option(None, "-s"), days: int|None = typer.Option(None, "-d"), role: str|None = typer.Option(None, "-r"), cwd: Path|None = typer.Option(None, "--cwd", "-w"), conversation: str|None = typer.Option(None, "--conversation"), limit: int = typer.Option(10, "-n"), context: int = typer.Option(300, "-c"), fmt: str = typer.Option("text", "-f", "--format"), require_complete: bool = typer.Option(False,"--require-complete"), flat: bool = typer.Option(False, "--flat", help="Rank every conversation separately instead of grouping subagents under their root session")):
+    try: rows = hybrid_hits(q,source,days,role,limit,cwd=cwd,conversation=conversation,status=(status:={}),require_complete=require_complete,flat=flat)
     except ValueError as e: raise typer.Exit(typer.echo(str(e),err=True) or 1)
     [typer.echo(message,err=True) for condition,message in ((status["lexical_mode"]=="scan","FTS index is stale; using a complete lexical scan. Run `convos fts` to restore BM25 ranking."),(status["semantic_valid"]<status["semantic_eligible"],f"Semantic coverage is partial ({status['semantic_valid']}/{status['semantic_eligible']}); lexical recall remains complete. Run `convos embed` for full hybrid ranking."),(status["semantic_error"],status["semantic_error"])) if condition]
-    if fmt!="text": return emit([{**r,"content":_clip(r["content"],context)} for r in rows],fmt)
+    if fmt!="text": return _emit_hits(rows,fmt,context)
     if not rows: return typer.echo("No results")
-    for x in rows: _fmt_hit(x["content"], x["created_at"], x["role"], x["title"], x["source"], x["conversation_id"], x["cwd"], q, context, f"score: {x['score']:.4f}")
+    for x in rows: _fmt_hit(x, q, context, f"score: {x['score']:.4f}")
     typer.echo(f"\n{len(rows)} results")
 
 def embed_cmd(batch: int = typer.Option(32, "-b",min=1),limit: int|None = typer.Option(None,"--limit",min=1)):
@@ -1677,7 +1717,7 @@ def doctor(verbose: bool = typer.Option(False, "-v")):
     typer.echo(f"ingest: pending={pending}, last={datetime.fromtimestamp(last/1e9).isoformat(timespec='seconds') if last else 'never'}, oldest={age:.0f}s, last_batch={progress.get('processed',0)} ok/{progress.get('failed',0)} failed")
     if progress.get("provenance_error"): typer.echo(f"provenance last error: {progress['provenance_error']}")
     local=load_state().get("local",{})
-    known={key:'present' if any(v[2] for v in values) else 'missing' for key,values in itertools.groupby(sorted((source,provider_session_key(source,value[0]),Path(path).is_file()) for source,checkpoint in local.items() for path,value in checkpoint.get('bindings',{}).items() if value[0]),key=lambda v:v[:2])}
+    known={key:'present' if any(v[2] for v in values) else 'missing' for key,values in itertools.groupby(sorted((source,provider_session_key(source,value[0]),transcript(Path(path)).is_file()) for source,checkpoint in local.items() for path,value in checkpoint.get('bindings',{}).items() if value[0]),key=lambda v:v[:2])}
     for source,checkpoint in local.items():
         if "files" in checkpoint: typer.echo(f"inputs {source}: tracked={len(checkpoint['files'])}, missing_locally={len(checkpoint.get('missing',[]))}, retry={len(checkpoint.get('failed',[]))}, current_parser={sum(checkpoint.get('epochs',{}).get(p,checkpoint.get('parser'))==PARSER_EPOCH for p in checkpoint['files'])}")
     if DB_PATH.exists():
@@ -1771,6 +1811,13 @@ def backup():
     with _core(purpose="maintenance.backup") as conn: path=_migration_backup(conn,datetime.now(timezone.utc).strftime("manual-%Y%m%dT%H%M%SZ"))
     typer.echo(f"Archive backed up to {path} with attachments at {path}.attachments")
 
+def mark_forks(pulse):  # forks archived before fork_boundary existed: Codex has renumbered their transcripts since, so the child's own messages there must equal the end of the archived conversation, which then holds the boundary
+    with _core(read_only=True,purpose="sync.forks.plan") as conn: forks,rows=(forks:=conn.execute("SELECT id,json_extract_string(metadata,'$.session_id') FROM conversations c WHERE source='codex' AND json_extract_string(metadata,'$.forked_from_id') IS NOT NULL AND json_extract_string(metadata,'$.fork_boundary') IS NULL AND NOT EXISTS(SELECT 1 FROM remote.row_origins o WHERE o.table_name='conversations' AND o.physical_row_id=c.id)").fetchall()),conn.execute("SELECT conversation_id,TRY_CAST(json_extract_string(metadata,'$.provider_index') AS BIGINT) i,role,sha256(content) FROM messages WHERE conversation_id IN (SELECT UNNEST(?)) AND json_extract_string(metadata,'$.history_of') IS NULL AND i IS NOT NULL ORDER BY 1,2",[[cid for cid,_ in forks]]).fetchall()
+    archived,files={cid:[r[1:] for r in g] for cid,g in itertools.groupby(rows,key=lambda r:r[0])},{p.stem[-36:]:p for p in transcripts(hook_root("codex"))} if forks else {}
+    marks=[(json.dumps({"fork_boundary":archived[cid][-len(own)][0]}),cid) for n,(cid,sid) in enumerate(forks,1) if sid in files and cid in archived for s in [pulse(f"marking forks {n}/{len(forks)}") or safe_parse(f"codex fork {files[sid]}",parse_codex_session,files[sid])] if s and (b:=json.loads(s["conv"]["metadata"]).get("fork_boundary")) is not None for own in [[(m["role"],hashlib.sha256(m["content"].encode()).hexdigest()) for m in s["msgs"] if json.loads(m["metadata"])["provider_index"]>=b]] if own and [r[1:] for r in archived[cid][-len(own):]]==own]
+    if marks:
+        with _core(purpose="sync.forks.write") as conn,_transaction(conn),preserve_fact_heads(conn,[("conversations",cid) for _,cid in marks],observed=True): (conn.executemany("UPDATE conversations SET metadata=json_merge_patch(metadata,?) WHERE id=?",marks),_archive_touch(conn,[("conversations",cid) for _,cid in marks]))
+    return len(marks)
 def _sync_leader(fn,full=False):
     with operation_lock(DATA_DIR/".sync.lock","sync",wait=0) as pulse,(operation_lock(HOOK_DIR/".drain.lock","sync.full.capture",wait=30) if full else contextlib.nullcontext()) as capture: return fn(lambda stage:(pulse(stage),capture and capture(stage),sys.stderr.isatty() and (now:=time.monotonic())-getattr(pulse,"shown",0)>=1 and (setattr(pulse,"shown",now),typer.echo(f"  Local sync: {stage}",err=True)))[0])
 
@@ -1781,11 +1828,12 @@ def sync(watch: bool = typer.Option(False, "-w"), interval: int = typer.Option(3
         with checkpoint_lock: (state.setdefault(section,{}).__setitem__(key,val),atomic_json(STATE_PATH,state))
     def plan_local(name, path, parser, bindings, sink, progress):
         if name in ("codex", "claude-code", "muse", "antigravity"):
-            previous,prev,mt=(previous:=local.get(name,{})),previous.get("files",{}),{str(p):m for p in path.rglob("transcript_full.jsonl" if name=="antigravity" else "*.jsonl") if (m:=stat_mtime(p)) is not None}
+            previous,prev,mt=(previous:=local.get(name,{})),previous.get("files",{}),{str(p):m for p in transcripts(path,"transcript_full.jsonl" if name=="antigravity" else "*.jsonl") if (m:=stat_mtime(p)) is not None}
             epochs,missing,dependencies,stale={p:previous.get("epochs",{}).get(p,previous.get("parser")) for p in prev},sorted(set(prev)-mt.keys()),previous.get("bindings",{}),lambda p:p in prev and epochs.get(p)!=PARSER_EPOCH or p in dependencies and dependencies[p][1]!=bindings.get((name,dependencies[p][0]),gen_id(name,dependencies[p][0]))
             if missing!=previous.get("missing",[]): set_state("local",name,{**previous,"missing":missing})
             if missing: typer.echo(f"{name}: {len(missing)} previously imported transcript(s) missing locally; archived conversations retained.",err=True)
-            if not (chg:=[Path(p) for p,m in mt.items() if full or p not in prev or m!=prev[p] or p in previous.get("failed",[]) or p not in dependencies or stale(p)]): return None
+            # Codex renumbers the lines of a transcript it compresses, and message ids come from line numbers: reading an imported one again would store its messages twice.
+            if not (chg:=[Path(p) for p,m in mt.items() if not (m==prev.get(p) and transcript(Path(p))!=Path(p)) and (full or p not in prev or m!=prev[p] or p in previous.get("failed",[]) or p not in dependencies or stale(p))]): return None
             saved,checkpoint,rejected=[],dict(parser=PARSER_EPOCH,files=dict(prev),epochs=epochs,missing=missing,failed=previous.get("failed",[]),bindings=dict(dependencies)),[]
             typer.echo(f"{name}: importing {len(chg)} transcript(s); progress is saved after each batch.",err=True)
             def run():
@@ -1886,6 +1934,7 @@ def sync(watch: bool = typer.Option(False, "-w"), interval: int = typer.Option(3
                     if r is not None: provenance_edits,provenance_conversations=provenance_edits|getattr(r,"provenance_edits",set()),provenance_conversations|getattr(r,"provenance_conversations",set())
                     if r is not None and (st:=j.get("state")): (j["name"]=="chatgpt" and st[2].update(coverage=sorted(known),order_repairs={cid:known[cid] for cid in ({cid for cid in candidates if prior_order.get(cid)==updated[cid]}|repair_attempted)}),set_state(*st))
                     if j.get("source"): typer.echo(f"Updated {j['label']} ({n} new, {u} updated convs; {fmt([c, m, t, a, e])} changed){' before failure' if r is None else ''}{' in %.2fs' % (time.perf_counter()-j['t']) if verbose else ''}")
+        if codex and state.get("forks")!=PARSER_EPOCH: (typer.echo(f"Marked where {n} archived Codex forks begin their own history.") if (n:=mark_forks(pulse)) else None,state.update(forks=PARSER_EPOCH))
         if before!=json.dumps(state,sort_keys=True): atomic_json(STATE_PATH,state)
         (pulse("capturing provenance"),capture_provenance(strict=False) if full else capture_provenance(edit_ids=provenance_edits,conversation_ids=provenance_conversations,strict=False))
         with _core(read_only=True,purpose="sync.provenance.progress") as conn: pending=conn.execute("SELECT count(*) FROM provenance.pending").fetchone()[0]

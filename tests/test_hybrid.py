@@ -82,7 +82,7 @@ def test_query_returns_one_hit_per_conversation(hybrid_db, monkeypatch):
     r = CliRunner().invoke(cli.app, ["query", "apple", "-n", "5", "-c", "5", "-f", "json"])
     assert r.exit_code == 0
     hits = __import__("json").loads(r.output)
-    assert len(hits) == 1 and set(hits[0])=={"score","message_id","role","content","created_at","title","source","conversation_id","cwd"} and isinstance(hits[0]["score"],float) and hits[0]["message_id"] in ("m1", "m3") and hits[0]["content"] == "apple..."
+    assert len(hits) == 1 and set(hits[0])=={"score","message_id","role","content","created_at","title","source","conversation_id","cwd","agent","root_id","related"} and isinstance(hits[0]["score"],float) and hits[0]["message_id"] in ("m1", "m3") and hits[0]["content"] == "apple..."
 
 
 def test_search_returns_one_hit_per_conversation(hybrid_db):
@@ -270,7 +270,7 @@ def test_stale_fts_scans_complete_rows_excludes_history_and_keeps_json_clean(tmp
     conn=duckdb.connect(str(db)); cli.init_schema(conn); conn.execute("INSERT INTO conversations(id,source) VALUES ('c','test')"); conn.execute("INSERT INTO messages(id,conversation_id,role,content,metadata) VALUES ('old','c','user','old needle','{}')"); cli._archive_touch(conn,[("messages","old")]); cli.rebuild_fts_index(conn)
     conn.execute("INSERT INTO messages(id,conversation_id,role,content,metadata) VALUES ('new','c','user','fresh needle','{}'),('history','c','user','hidden unique','{\"history_of\":\"old\"}')"); cli._archive_touch(conn,[("messages","new"),("messages","history")]); before=conn.execute("SELECT * FROM retrieval_state").fetchone(); conn.close()
     runner=CliRunner(); result=runner.invoke(cli.app,["search","fresh","-f","json"]); rows=json.loads(result.stdout)
-    assert result.exit_code==0 and set(rows[0])=={"message_id","role","content","thinking","created_at","score","title","source","conversation_id","cwd"} and rows[0]["message_id"]=="new" and isinstance(rows[0]["score"],float) and "complete lexical scan" in result.stderr
+    assert result.exit_code==0 and set(rows[0])=={"message_id","role","content","thinking","created_at","score","title","source","conversation_id","cwd","agent","root_id","related"} and rows[0]["message_id"]=="new" and isinstance(rows[0]["score"],float) and "complete lexical scan" in result.stderr
     assert json.loads(runner.invoke(cli.app,["search","unique","-f","json"]).stdout)==[]
     conn=duckdb.connect(str(db)); assert conn.execute("SELECT * FROM retrieval_state").fetchone()==before; conn.close()
 
@@ -379,3 +379,15 @@ def test_export_parameterizes_source_and_path(tmp_path, monkeypatch):
 def test_json_export_retains_and_labels_unconfirmed_edits(tmp_path,monkeypatch):
     db=tmp_path/"test.db"; monkeypatch.setattr(cli,"DB_PATH",db); monkeypatch.setattr(cli,"DATA_DIR",tmp_path); conn=duckdb.connect(str(db)); cli.init_schema(conn); conn.execute("INSERT INTO conversations(id,source,metadata) VALUES ('c','codex','{}'); INSERT INTO messages(id,conversation_id,role,metadata) VALUES ('m','c','assistant','{}'); INSERT INTO file_edits VALUES ('ok','m','a.py','write','a',NULL,NULL),('bad','m','b.py','write','b',NULL,NULL); INSERT INTO provenance.file_edit_evidence VALUES ('ok','confirmed','provider_success','t1'),('bad','invalid','provider_failure','t2')"); conn.close(); out=tmp_path/"export.json"; result=CliRunner().invoke(cli.app,["export",str(out)])
     assert result.exit_code==0 and [(e["file"],e["evidence_status"],e["tool_call_id"]) for e in __import__("json").loads(out.read_text())[0]["file_edits"]]==[("b.py","invalid","t2"),("a.py","confirmed","t1")]
+
+
+def test_query_shows_the_best_message_of_each_conversation_in_a_family(tmp_path,monkeypatch):
+    path=tmp_path/"family.db"; monkeypatch.setattr(cli,"DB_PATH",path); monkeypatch.setattr(cli,"embed_text",lambda s,doc=False,local_only=False:_emb(1)); half=[2**-.5,2**-.5]+[0.0]*(len(_emb(1))-2)
+    with duckdb.connect(str(path)) as db:
+        cli.init_schema(db); db.execute("INSERT OR REPLACE INTO embedding_state VALUES (TRUE,?)",[json.dumps(cli.embedding_profile())])
+        db.executemany("INSERT INTO conversations(id,source,metadata) VALUES (?,'codex',?)",[(c,json.dumps(dict(session_id=c,**({} if c in ("root","other") else dict(parent_session_id="root"))))) for c in ("root","a","b","c","other")])
+        db.executemany("INSERT INTO messages(id,conversation_id,role,content,embedding,created_at) VALUES (?,?,'user',?,?,?)",[("other","other","needle needle needle",None,"2026-01-01"),("root-word","root","a needle in a very long sentence about hay and other things on the farm",None,"2026-01-01"),("root-meaning","root","sharp metal sewing tool",half,"2026-01-01"),("a","a","needle",None,"2026-01-01"),("b","b","needle",None,"2026-01-02"),("c","c","exactly this meaning",_emb(1),"2026-01-01")]); cli.rebuild_fts_index(db)
+    family=next(h for h in cli.hybrid_hits("needle") if h["root_id"]=="root"); shown=[family,*family["related"]]
+    assert "c" in [h["conversation_id"] for h in shown] and len({h["conversation_id"] for h in shown})==len(shown)==3
+    flat={h["conversation_id"]:(h["message_id"],h["related"]) for h in cli.hybrid_hits("needle",flat=True)}; assert flat["root"]==("root-meaning",[]) and len(flat)==5
+    with duckdb.connect(str(path)) as db: assert cli._lexical_ids(db,"needle",[],[],"scan",9,True)[0][0][0]=="b"  # equal scores: the newest first

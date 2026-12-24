@@ -14,6 +14,7 @@ dependencies = [
     "llama-cpp-python>=0.3.0; sys_platform == 'darwin'",
     "huggingface-hub>=0.20.0; sys_platform == 'darwin'",
     "convos-orchestrate>=0.12.2,<0.13",
+    "backports.zstd>=1; python_version < '3.14'",
 ]
 
 [project.urls]
