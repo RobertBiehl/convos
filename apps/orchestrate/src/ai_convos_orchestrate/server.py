@@ -33,8 +33,10 @@ def set_groups(body):
     return groups()
 # what the board shows, the same on every device: the context bar in the session list and in the session's panel, its tick where the
 # agent auto-compacts and its dotted one for idle compaction, the usage limits in the top bar (Anthropic is asked for them only while
-# this is on), and each session's estimated share of them. settings.json keeps what the user changed.
-SETTINGS = dict(list_context=False, panel_context=True, compact_mark=True, idle_mark=False, usage=True, usage_share=False)
+# this is on), and each session's estimated share of them; and whether orchestrate compacts the idle conversations it started
+# (idle_compact), whether it waits while the 5-hour limit is 90 % full (idle_skip_full), and whether a compaction it sends asks Claude
+# to keep the open rows in view (compact_focus). settings.json keeps what the user changed.
+SETTINGS = dict(list_context=False, panel_context=True, compact_mark=True, idle_mark=False, usage=True, usage_share=False, idle_compact=True, idle_skip_full=True, compact_focus=True)
 def settings_path(): return store.root()/"settings.json"
 def settings(): return {**SETTINGS, **(json.loads(settings_path().read_text()) if settings_path().exists() else {})}
 def set_settings(changes):
@@ -303,7 +305,7 @@ def summary(s):
     meta, eff = s["session"], store.effective(s)
     return dict(id=meta["id"], title=meta["title"], named=meta.get("named"), provider=meta["provider"], provider_session=meta.get("provider_session"), model=meta.get("model"), effort=meta.get("effort"), permission=meta.get("permission"), switching=runtime.switching(meta["id"], meta), agent=runtime.agent(meta["id"], meta), cwd=meta["cwd"], origin=meta["origin"], moved=meta.get("moved"), parent=meta.get("parent"), skills=meta.get("skills", []),
                 status=store.status(s), counts=dict(collections.Counter(eff.values())), items=len(s["items"]), asks=len(store.open_asks(s)), pending=len(store.pending(s)),
-                activity=s["activity"], runtime=s["runtime"], live=runtime.alive(meta["id"]) or channels.reachable(s), busy=runtime.busy(meta["id"]), closed=s["closed"], created=meta["created"], updated=s["updated"], seq=s["seq"], limit=transcripts.limit(meta), context=transcripts.context(meta), heard=len(transcripts.arrived(meta) or ()), unheard=runtime.unheard(meta["id"]), wake=channels.waking(meta),
+                activity=s["activity"], runtime=s["runtime"], live=runtime.alive(meta["id"]) or channels.reachable(s), busy=runtime.busy(meta["id"]), closed=s["closed"], created=meta["created"], updated=s["updated"], seq=s["seq"], limit=transcripts.limit(meta), context=idle_view(meta), heard=len(transcripts.arrived(meta) or ()), unheard=runtime.unheard(meta["id"]), wake=channels.waking(meta),
                 why=next((x["why"] for x in sorted(s["items"].values(), key=lambda x: x["updated"], reverse=True) if x["status"] == "blocked" and x.get("why") and not x.get("archived")), None))
 
 def detail(s): return dict(s, attachments={k: store.typed(a) for k, a in s["attachments"].items() if not a["hash"] or store.body_path(a["hash"]).is_file()}, summary=summary(s), effective=store.effective(s), pending_ids=[p["id"] for p in store.pending(s)], received=None if (heard := transcripts.arrived(s["session"])) is None else sorted(heard), unread=sorted(store.unread(s, store.seen(s["session"]["id"]))))
@@ -400,7 +402,7 @@ def act(body):
         for i in [body["item"]] if body.get("item") else [i for i, x in s["items"].items() if x.get("suspended")]: store.emit(sid, "update", "user", item=i, changes=dict(wake=store.restorable(s, i)), description=False)
         return dict(ok=True)
     if kind == "stop": return (runtime.stop(sid), dict(ok=True))[1]
-    if kind == "compact": return (runtime.compact(sid), dict(ok=True))[1]
+    if kind == "compact": return (runtime.compact(sid, compact_order(sid)), dict(ok=True))[1]
     if kind == "resume":
         # a stopped agent cut off mid-turn is told to go on; one that ended between turns comes back idle without words (after a
         # reboot, say). A live agent (a lifted usage limit) and a Codex or Muse session, which runs only for words, always get them
@@ -650,7 +652,45 @@ def linux_terminal(script):
         if exe := shutil.which(name): return [exe, *flags, script]
     return None
 
-NUDGED = set()
+NUDGED, IDLED = set(), set()
+
+# Claude Code compacts a conversation left idle only in its own terminal, never in the sessions started here (claude -p, entrypoint
+# sdk-cli), so the pump sends their /compact itself: once per idle spell, from minute IDLE after the last reply until the one-hour
+# prompt cache that reply wrote expires (later the compaction would cost what the next message costs), never while a usage limit holds,
+# nor (idle_skip_full) while the 5-hour limit is 90 % full: Anthropic is asked for that only with the usage limits on
+def full():
+    if not (on := settings())["idle_skip_full"] or not on["usage"]: return False
+    return any(l["group"] == "session" and l["percent"] >= 90 and l["resets"] and store.secs(l["resets"]) < 0 for l in transcripts.usage(False)["limits"] or [])
+
+def idle_due(sid, s):
+    meta = s["session"]
+    if s["closed"] or meta["origin"] != "gui" or meta["provider"] != "claude-code" or not settings()["idle_compact"]: return False
+    if not (c := transcripts.context(meta)) or not c.get("hour") or c["used"] is None or c["idle"] is None or c["compacts"] is None or c["used"] < c["idle"]: return False
+    return c["idle_after"] <= store.secs(c["at"]) < 3600 and (sid, c["at"]) not in IDLED and not runtime.busy(sid) and not transcripts.holding(meta) and not transcripts.limit(meta) and not full()
+
+def idle_compact(sid, at):
+    IDLED.add((sid, at))  # one try per idle spell: a refusal is printed once, never retried in a loop
+    runtime.compact(sid, compact_order(sid))
+    print(f"orchestrate: {sid} compacts, idle since {at} with its prompt cache about to expire", file=sys.stderr)
+
+def compact_order(sid):
+    """/compact, with a focus line naming the board's open rows and questions (compact_focus): Claude writes the summary as ever,
+    and the work still to do survives it with its ids."""
+    s = store.load(sid)
+    if not settings()["compact_focus"]: return "/compact"
+    eff, top = store.effective(s), lambda i: top(s["items"][i["parent"]]) if i["parent"] else i
+    rows = [i for i in s["items"].values() if eff[i["id"]] not in ("done", "skipped") and not top(i).get("archived")]
+    if not rows: return "/compact"
+    asks = [a["id"] for a in store.open_asks(s)]
+    return ("/compact Keep in view what the open rows on this session's orchestrate board need (what is left, decisions, ids): "
+            + "; ".join(f'{i["id"]} "{" ".join(i["title"].split())[:80]}"' for i in rows[:15]) + (f" and {len(rows)-15} more" if len(rows) > 15 else "")
+            + (f". Open questions: {', '.join(asks)}" if asks else "") + ". Finished work may be summarized briefly.")
+
+def idle_view(meta):
+    """The context bar's view: a session started here is compacted when idle only while idle_compact is on and its last request
+    wrote the one-hour cache, so otherwise its bar shows no idle compaction."""
+    c = transcripts.context(meta)
+    return c if not c or meta["origin"] != "gui" or (settings()["idle_compact"] and c.get("hour")) else {**c, "idle": None}
 
 def nudge(sid, items):
     """An agent learns of a lapsed ETA on its next command; one sitting idle past it gets this notice, once per ETA, like the user's words."""
@@ -721,6 +761,7 @@ def pump():
             if s and s["closed"] and runtime.alive(sid) and not runtime.busy(sid): runtime.once(f"stop {sid}", runtime.stop, sid)
             if s: runtime.listen(sid, s["session"])
             if s and not s["closed"] and (due := due_wakes(s)): runtime.once(f"wake {sid}", wake_items, sid, due)
+            if s and idle_due(sid, s): runtime.once(f"idle compact {sid}", idle_compact, sid, transcripts.context(s["session"])["at"])
             if s and (gone := expiring(s)): runtime.once(f"expire {sid}", expire, sid, gone)
             if s and not s["closed"] and (late := [i for i in store.lapsed(s) if (sid, i, s["items"][i]["eta"]) not in NUDGED]):
                 NUDGED.update((sid, i, s["items"][i]["eta"]) for i in late)

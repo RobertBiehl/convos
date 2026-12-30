@@ -338,13 +338,13 @@ def start(sid, text=None, cut=False):
             raise Busy("Antigravity takes words only between turns; " + ("orchestrate cuts its turn short at its next step to give them" if cut else "they go out once its turn ends"))
         if text: send(sid, f"{preamble(sid, meta)}\n\n{text}" if first else text)
 
-def compact(sid):
+def compact(sid, order="/compact"):
     """Compact a Claude Code agent's conversation now: its own /compact on its stdin, which it runs as a turn of its own. Only
     between turns (a running turn would take it as words); a stopped agent is resumed for it."""
     meta = store.load(sid)["session"]
     if meta["origin"] != "gui" or meta["provider"] != "claude-code": raise ValueError("Only a Claude Code session started here can be compacted from orchestrate")
     if busy(sid): raise Busy("A turn is running; compact once it ends")
-    start(sid, "/compact")
+    start(sid, order)
 
 def turn(sid, s, text):
     """One turn of a Codex or Muse agent: its own process, the prompt from a file, its output followed like Claude Code's."""
