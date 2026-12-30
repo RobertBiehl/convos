@@ -733,6 +733,10 @@ def pump():
             if s and not s["closed"] and retry_delivery(sid, s):
                 runtime.once(f"deliver {sid}", runtime.deliver, sid)
 
+def computer_name():
+    """The name a phone shows for this computer: the Mac's own (scutil, macOS only), else its host name."""
+    return (subprocess.run([exe, "--get", "ComputerName"], capture_output=True, text=True).stdout.strip() if (exe := shutil.which("scutil")) else "") or socket.gethostname()
+
 def free_port(preferred, wait=6):
     """The preferred port keeps open tabs working across restarts; wait briefly for a predecessor to release it."""
     deadline = time.monotonic()+wait
@@ -758,7 +762,7 @@ def serve(port=7311, open_browser=True):
     httpd.daemon_threads = True
     store.core.atomic_json(info_path(), dict(pid=os.getpid(), port=SERVER["port"], token=SERVER["token"]))
     os.chmod(info_path(), 0o600)
-    SERVER.update(lan_on=(net := net_settings())["lan"], lan_token=net["token"], lan_token_at=net["token_at"], devices=net["devices"], host=subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True).stdout.strip() or socket.gethostname())
+    SERVER.update(lan_on=(net := net_settings())["lan"], lan_token=net["token"], lan_token_at=net["token_at"], devices=net["devices"], host=computer_name())
     lan_listen()
     if SERVER["lan_ip"]: print(f"Orchestrate also on the home network at https://{SERVER['lan_ip']}:{SERVER['port']}/ (pair a phone from the IDE)", flush=True)
     # `kill -USR1 PID` prints every thread's stack to the server log: what a stalled server waits on

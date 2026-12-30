@@ -414,3 +414,11 @@ def test_usage_backs_off_after_errors(monkeypatch):
     for _ in range(4): (transcripts.fetch_limits(), waits.append(round(transcripts.LIMITS["next"] - transcripts.time.time())))
     assert waits[:3] == [600, 240, 480] and transcripts.LIMITS["updated"] and waits[3] == 60  # Retry-After when it names a wait, else doubling from the failures so far; success resets
     assert transcripts.LIMITS["fails"] == 0 and transcripts.LIMITS["error"] is None and transcripts.LIMITS["limits"][0]["percent"] == 12
+
+
+def test_computer_name_without_scutil(monkeypatch):
+    """scutil exists only on macOS: elsewhere the server names the computer by its host name instead of failing to start."""
+    import socket
+    from ai_convos_orchestrate import server
+    monkeypatch.setenv("PATH", "")
+    assert server.computer_name() == socket.gethostname()
