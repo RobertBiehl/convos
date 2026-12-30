@@ -124,6 +124,9 @@ kbd + kbd { margin-left: 2px; }
 .sessions { position: relative; overflow-y: auto; padding: 0 8px 12px; flex: 1; }
 .srow { position: relative; display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: start; padding: 7px 8px; border-radius: 8px; cursor: pointer; transition: background .15s; margin-top: 1px; }
 .srow:hover { background: var(--hover); }
+/* a session or group header held by a finger: no long-press menu or selection, and the lifted one follows the finger above the rest */
+.srow, .ghead { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.srow.held, .ghead.held { z-index: 3; pointer-events: none; background: var(--raise); box-shadow: 0 8px 24px rgba(0,0,0,.28), 0 0 0 1px var(--line2); transition: none; }
 .srow.cur { background: var(--accent-bg); }
 .srow.cur::before { content: ""; position: absolute; left: -8px; top: 8px; bottom: 8px; width: 3px; border-radius: 3px; background: var(--accent); view-transition-name: session-cursor; }
 .srow .title { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
