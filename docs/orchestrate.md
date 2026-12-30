@@ -245,7 +245,17 @@ outside it. Codex compacts at `model_auto_compact_token_limit` in its `config.to
 has no tick. A dotted tick (off until you turn it on in Settings) marks where Claude Code's idle compaction starts (200k, or
 `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`; none with `"idleCompaction": false`): a conversation that large, left
 idle about 54 minutes, is compacted before its one-hour prompt cache expires, and the panel says when that
-happens. Right after a compaction the size is unknown until the next reply. The panel names the
+happens. Claude Code does this only in its own terminal (and its VS Code and desktop chats), never in a
+session started here (`claude -p`), so for those orchestrate sends `/compact` itself (**Idle compaction for
+sessions started here** in Settings, on): once per idle spell, between minute 54 after the last reply and the
+hour its prompt cache lasts, when the last request wrote the one-hour cache, the context reached the
+threshold, auto-compaction is on, no turn runs, no usage limit holds, and the 5-hour limit is below 90 %
+(**No idle compaction near the 5-hour limit**, on; it needs the usage limits on to know). Later than that the cache is gone and
+compacting would cost what the next message costs, so it does not happen; a refused compaction is not retried.
+With the setting off, or after a five-minute cache write, the panel shows no idle compaction for such a session. Both this and
+**Compact now** send `/compact` with a focus line that names the board's open rows and open questions, so the
+summary Claude writes keeps the work still to do with its ids (**Compaction keeps the open rows in view**, on;
+off sends a bare `/compact`). Right after a compaction the size is unknown until the next reply. The panel names the
 provider's own session id (click to copy; `claude --resume ID` opens a Claude Code session in a terminal), and
 a Claude Code session started here has **Compact now**: it sends Claude Code's own `/compact` to the agent
 between turns, resuming a stopped agent for it.
@@ -263,7 +273,8 @@ claude.ai or other computers is in a limit's total but in no session.
 
 **Settings** (`,` or the palette) choose what the board shows: the context bar in the session list (off)
 and in the session panel (on, with Compact now; the palette has it either way), the auto-compact tick (on),
-the idle-compaction tick (off), usage limits in the top bar (on; while off, Anthropic is not asked and the
+the idle-compaction tick (off), idle compaction for sessions started here (on), no idle compaction near the 5-hour limit (on), compaction keeping
+the open rows in view (on), usage limits in the top bar (on; while off, Anthropic is not asked and the
 keychain is not read), and each session's estimated share (off; while off, no transcript is read for it).
 They are a setting of this server (`~/.convos/orchestrate/settings.json`, which keeps only what you
 changed), so every tab and paired device shows the same.

@@ -253,7 +253,7 @@ def claude_context(path, cwd):
             compacted = any(b'"compact_boundary"' in l and (b := entry(l)) and b.get("subtype") == "compact_boundary" for l in lines[i+1:])
             return dict(used=None if compacted else u["input_tokens"]+u.get("cache_read_input_tokens", 0)+u.get("cache_creation_input_tokens", 0)+u["output_tokens"],
                         window=window, compacts=(w := compact_window(model.removesuffix("[1m]"), cwd)) and min(w, window)-BUFFER,
-                        idle=idle_minimum(cwd), idle_after=IDLE*60, at=e["timestamp"])
+                        idle=idle_minimum(cwd), idle_after=IDLE*60, at=e["timestamp"], hour=u.get("cache_creation", {}).get("ephemeral_1h_input_tokens", 0) > 0)
     return None
 
 def codex_context(path, cwd):
@@ -270,8 +270,8 @@ CONTEXT, CONTEXTS = {}, {"claude-code": claude_context, "codex": codex_context}
 
 def context(meta):
     """How full this session's context window is: {used, window, compacts} in tokens (used None right after a compaction,
-    compacts None when auto-compaction is off or unknown), for Claude Code also {idle, idle_after, at} (idle None when idle
-    compaction is off), or None when its transcript does not say."""
+    compacts None when auto-compaction is off or unknown), for Claude Code also {idle, idle_after, at, hour} (idle None when idle
+    compaction is off; hour when the last request wrote the one-hour prompt cache), or None when its transcript does not say."""
     return fresh(CONTEXT, meta, lambda path: CONTEXTS[meta["provider"]](path, meta["cwd"])) if meta["provider"] in CONTEXTS else None
 
 # ---------------------------------------------------------------- usage limits, and what each session spent of them

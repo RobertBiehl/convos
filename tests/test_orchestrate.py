@@ -340,18 +340,77 @@ def test_context_fill_and_auto_compact_point(tmp_path, monkeypatch):
     monkeypatch.setattr(transcripts, "transcript", lambda meta: paths[meta["provider"]])
     meta = dict(provider="claude-code", provider_session="x", cwd=str(cwd))
     write(reply("claude-opus-5-5", 120000), reply("claude-haiku-5-5", 5, side=True))
-    assert transcripts.context(meta) == dict(used=121100, window=1_000_000, compacts=367000, idle=200_000, idle_after=3240, at="2026-12-10T07:00:00Z")
+    assert transcripts.context(meta) == dict(used=121100, window=1_000_000, compacts=367000, idle=200_000, idle_after=3240, at="2026-12-10T07:00:00Z", hour=False)
     (cwd / ".claude" / "settings.json").write_text(json.dumps({"modelSettings": {"claude-sonnet-4-5": {"autoCompactWindow": "150k"}}, "env": {"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "120k"}}))
     write(reply("claude-sonnet-4-5", 50000), dict(type="system", subtype="compact_boundary"))
-    assert transcripts.context(meta) | dict(at=None) == dict(used=None, window=200_000, compacts=117000, idle=120_000, idle_after=3240, at=None)
+    assert transcripts.context(meta) | dict(at=None) == dict(used=None, window=200_000, compacts=117000, idle=120_000, idle_after=3240, at=None, hour=False)
     (conf / "settings.json").write_text(json.dumps({"autoCompactEnabled": False, "idleCompaction": False}))
     write(reply("claude-sonnet-4-5", 50000), dict(type="user", message=dict(content='"subtype":"compact_boundary" quoted')))
-    assert transcripts.context(meta) | dict(at=None) == dict(used=51100, window=200_000, compacts=None, idle=None, idle_after=3240, at=None)
+    assert transcripts.context(meta) | dict(at=None) == dict(used=51100, window=200_000, compacts=None, idle=None, idle_after=3240, at=None, hour=False)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text("model_auto_compact_token_limit = 220000\n")
     paths["codex"].write_text(json.dumps(dict(type="event_msg", payload=dict(type="token_count", info=dict(last_token_usage=dict(total_tokens=90000), model_context_window=258400)))) + "\n")
     assert transcripts.context(dict(provider="codex", provider_session="y", cwd=str(cwd))) == dict(used=90000, window=258400, compacts=220000)
 
+
+
+def test_idle_compaction_of_sessions_started_here(monkeypatch):
+    """Claude Code compacts idle conversations only in its terminal: the pump compacts a session started here once per idle spell,
+    from minute 54 after the last reply until its one-hour cache expires, only from the idle threshold, and never while a limit
+    holds, a turn runs, the setting is off or the cache was the five-minute one; the context bar shows idle compaction only then."""
+    import datetime as dt
+    from ai_convos_orchestrate import server
+    ago = lambda m: (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=m)).isoformat()
+    ctx = dict(used=250_000, window=1_000_000, compacts=367_000, idle=200_000, idle_after=3240, at=ago(55), hour=True)
+    meta, on, sent = dict(id="oaaaaaaaaaaa", origin="gui", provider="claude-code"), dict(server.SETTINGS), []
+    monkeypatch.setattr(transcripts, "context", lambda m: ctx)
+    for name in ("holding", "limit"): monkeypatch.setattr(transcripts, name, lambda m: None)
+    monkeypatch.setattr(runtime, "busy", lambda sid: False)
+    monkeypatch.setattr(runtime, "compact", lambda sid, order: sent.append((sid, order)))
+    monkeypatch.setattr(server, "compact_order", lambda sid: "/compact focus")
+    monkeypatch.setattr(server, "settings", lambda: on)
+    s = dict(closed=False, session=meta)
+    due = lambda **change: (ctx.update(change), server.idle_due(meta["id"], s))[1]
+    assert due() and not due(at=ago(50)) and not due(at=ago(61)) and not due(at=ago(55), used=150_000) and not due(used=250_000, hour=False)
+    assert not due(hour=True, compacts=None) and not due(compacts=367_000, used=None) and due(used=250_000)
+    monkeypatch.setattr(transcripts, "limit", lambda m: dict(text="limit")); assert not due()
+    monkeypatch.setattr(transcripts, "limit", lambda m: None); monkeypatch.setattr(runtime, "busy", lambda sid: True); assert not due()
+    monkeypatch.setattr(runtime, "busy", lambda sid: False)
+    assert not server.idle_due(meta["id"], dict(closed=True, session=meta)) and not server.idle_due(meta["id"], dict(closed=False, session=meta | dict(origin="cli")))
+    server.idle_compact(meta["id"], ctx["at"])
+    assert sent == [(meta["id"], "/compact focus")] and not due()  # once per idle spell, even when the compaction was refused
+    assert server.idle_view(meta)["idle"] == 200_000 and server.idle_view(meta | dict(origin="cli"))["idle"] == 200_000
+    on["idle_compact"] = False
+    assert not due(at=ago(56)) and server.idle_view(meta)["idle"] is None and ctx["idle"] == 200_000
+    on["idle_compact"] = True; ctx["hour"] = False
+    assert server.idle_view(meta)["idle"] is None and server.idle_view(meta | dict(origin="cli"))["idle"] == 200_000
+    # near the 5-hour limit (idle_skip_full, needs the usage limits on) it waits; a full weekly limit or a past reset does not count
+    ctx.update(hour=True, at=ago(57)); IDLED_before = set(server.IDLED); server.IDLED.clear()
+    limits = lambda group, pct, resets=ago(-60): monkeypatch.setattr(transcripts, "usage", lambda share=True: dict(limits=[dict(group=group, percent=pct, resets=resets)]))
+    limits("session", 92); assert not due()
+    on["idle_skip_full"] = False; assert due()
+    on.update(idle_skip_full=True, usage=False); assert due()
+    on["usage"] = True; limits("session", 89); assert due()
+    limits("weekly", 99); assert due()
+    limits("session", 95, ago(5)); assert due()
+    server.IDLED.update(IDLED_before)
+
+
+def test_compaction_keeps_the_open_rows_in_view(monkeypatch):
+    """/compact sent from here (Compact now, idle compaction) names the board's open rows and questions as its focus, unless
+    compact_focus is off or nothing is open; finished rows stay out."""
+    from ai_convos_orchestrate import server
+    sid, on = "obbbbbbbbbbb", dict(server.SETTINGS)
+    monkeypatch.setattr(server, "settings", lambda: on)
+    store.emit(sid, "open", "user", "hi", session=dict(id=sid, title="T", provider="claude-code", provider_session=None, cwd="/w", origin="gui", parent=None))
+    assert server.compact_order(sid) == "/compact"
+    for iid, title, status in (("i1", "Build  the\nparser", "working"), ("i2", "Old work", "done"), ("i3", "Wait for review", "blocked")):
+        store.emit(sid, "item", "agent", "", item=iid, parent=None, title=title, status=status, why="CI" if status == "blocked" else None)
+    store.emit(sid, "ask", "agent", "Which?", ask="q1", target="i1", options=["A", "B"], multi=False, ask_kind="question", detail=None)
+    order = server.compact_order(sid)
+    assert order.startswith("/compact Keep in view") and 'i1 "Build the parser"' in order and 'i3 "Wait for review"' in order and "i2" not in order and "Open questions: q1" in order
+    on["compact_focus"] = False
+    assert server.compact_order(sid) == "/compact"
 
 def test_usage_splits_each_limit_between_this_computers_sessions(tmp_path, monkeypatch):
     """Usage: the account's limits as Anthropic reports them, each split between the Claude Code sessions that spent it in the

@@ -1744,13 +1744,16 @@ const SETTING_ROWS = [
     ["panel_context", "Context bar in the session panel", "Tokens in context and the window's size, with Compact now for Claude Code sessions started here"],
     ["compact_mark", "Auto-compact mark", "A tick where the agent compacts its conversation by itself, and how far away that is"],
     ["idle_mark", "Idle compaction mark", "A dotted tick from where Claude Code compacts a conversation left idle for about an hour"],
+    ["idle_compact", "Idle compaction for sessions started here", "Claude Code compacts an idle conversation only in its terminal; orchestrate does it for its own sessions, before the one-hour prompt cache expires"],
+    ["idle_skip_full", "No idle compaction near the 5-hour limit", "Waits while the 5-hour limit is 90 % full (needs the usage limits on)"],
+    ["compact_focus", "Compaction keeps the open rows in view", "Compact now and idle compaction ask Claude to keep what the board's open rows and questions need"],
   ]],
   ["Usage", [
     ["usage", "Usage limits in the top bar", "How full your 5-hour and weekly limits are: asked of Anthropic once a minute with Claude Code's sign-in on this computer"],
     ["usage_share", "Each session's estimated share", "Splits every limit between this computer's Claude Code sessions by their requests, weighted at API prices"],
   ]],
 ];
-const applies = (k) => k === "usage_share" ? S.settings.usage : /_mark$/.test(k) ? S.settings.list_context || S.settings.panel_context : true;
+const applies = (k) => k === "usage_share" ? S.settings.usage : k === "idle_skip_full" ? S.settings.idle_compact && S.settings.usage : /_mark$/.test(k) ? S.settings.list_context || S.settings.panel_context : true;
 async function setting(k, v) {
   const was = S.settings;
   set({ settings: { ...was, [k]: v } });
