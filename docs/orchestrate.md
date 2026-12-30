@@ -380,7 +380,9 @@ conversation, not record (what lasts belongs in rows and results), so a thread s
 **Session order.** The list starts oldest first, with each child session under its parent. Drag a
 session to another place among its siblings, or move the open one with `⌥⇧↑` `⌥⇧↓`; `1`-`9` follow
 the list. Sessions you never moved come after the ones you did, oldest first. The order is a setting
-of this server (`~/.convos/orchestrate/order.json`), so every open tab follows it at once.
+of this server (`~/.convos/orchestrate/order.json`), so every open tab follows it at once. On a phone or tablet, hold a session
+(or a group header) still for a moment until it lifts, then drag it: it lands where a mouse drop would,
+with the same line, and on a group header it joins that group. A quick swipe still scrolls the list.
 
 **Session groups.** Groups are only for you: named sections of the session list. Nesting makes sessions parent and child and lets
 their agents talk; a group does neither. No agent sees it, and it sends nothing between its sessions. `m` (also

@@ -889,11 +889,47 @@ function GroupHead({ g, rows }) {
   </div>`;
 }
 
+// a finger drags what a mouse drags: hold a session or a group header still for a moment, then move it. Browsers start no drag from
+// a touch, so this plays the same drag events to the list's own handlers, and where it lands, the line and the groups work alike
+function touchDrag(e) {
+  const src = e.pointerType === "touch" && !e.target.closest("button, input") && e.target.closest(".sessions [draggable=true]");
+  if (!src) return;
+  const list = src.closest(".sessions"), st = list.scrollTop, h = { x0: e.clientX, y0: e.clientY, on: false, at: null, ok: false, dt: new DataTransfer() };
+  const fire = (el, type, x, y, rel = null) => el?.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: h.dt, relatedTarget: rel }));
+  // the page must neither scroll, nor open the long-press menu, nor start the browser's own drag while a finger holds a row
+  const hush = (x) => (h.on || x.type === "contextmenu") && x.cancelable && x.preventDefault(), own = (x) => x.isTrusted && x.preventDefault();
+  const timer = setTimeout(() => { h.on = true; fire(src, "dragstart", h.x0, h.y0); src.classList.add("held"); navigator.vibrate?.(12); }, 400);
+  const move = (m) => {
+    if (m.pointerId !== e.pointerId) return;
+    if (!h.on) return Math.hypot(m.clientX - h.x0, m.clientY - h.y0) > 8 && end();
+    src.style.transform = `translateY(${m.clientY - h.y0 + list.scrollTop - st}px)`;
+    const r = list.getBoundingClientRect(); if (m.clientY < r.top + 44) list.scrollTop -= 8; else if (m.clientY > r.bottom - 44) list.scrollTop += 8;
+    // between rows or below the last one, the nearest row takes the finger
+    const near = (y) => [...list.querySelectorAll("[draggable=true]:not(.held)")].map((el) => [el, el.getBoundingClientRect()]).sort(([, a], [, b]) => Math.max(a.top - y, y - a.bottom) - Math.max(b.top - y, y - b.bottom))[0]?.[0];
+    const hit = document.elementFromPoint(m.clientX, m.clientY)?.closest(".sessions [draggable=true], .sessions"), t = hit === list ? near(m.clientY) : hit;
+    if (t !== h.at) (fire(h.at, "dragleave", m.clientX, m.clientY, t), h.at = t);
+    h.ok = !!t && !fire(t, "dragover", m.clientX, m.clientY);
+  };
+  const end = (u) => {
+    if (u && u.pointerId !== e.pointerId) return;
+    clearTimeout(timer); removeEventListener("pointermove", move); removeEventListener("pointerup", end); removeEventListener("pointercancel", end);
+    list.removeEventListener("touchmove", hush); list.removeEventListener("contextmenu", hush); removeEventListener("dragstart", own, true);
+    if (!h.on) return;
+    src.classList.remove("held"); src.style.transform = "";
+    if (u?.type === "pointerup" && h.ok) fire(h.at, "drop", u.clientX, u.clientY);
+    fire(src, "dragend", 0, 0);
+    // the lift ends in a click on the row, which is not a choice of session (or a fold of the group)
+    const swallow = (c) => c.stopPropagation(); addEventListener("click", swallow, true); setTimeout(() => removeEventListener("click", swallow, true), 400);
+  };
+  addEventListener("pointermove", move); addEventListener("pointerup", end); addEventListener("pointercancel", end);
+  list.addEventListener("touchmove", hush, { passive: false }); list.addEventListener("contextmenu", hush); addEventListener("dragstart", own, true);
+}
+
 function Sidebar() {
   const rows = ordered(), closedCount = S.sessions.filter((s) => s.closed).length;
   return html`<aside class="side">
     <h6><span class="grow">Sessions</span><${Hot} k="n">new<//></h6>
-    <div class="sessions" onDragLeave=${(e) => !e.currentTarget.contains(e.relatedTarget) && set({ dropAt: null })}>
+    <div class="sessions" onPointerDown=${touchDrag} onDragLeave=${(e) => !e.currentTarget.contains(e.relatedTarget) && set({ dropAt: null })}>
       ${["", ...S.groups.groups].map((g) => [g ? html`<${GroupHead} key=${`g-${g.id}`} g=${g} rows=${rows} />` : null, ...rows.map(({ s, depth, g: at }, i) => {
         if (at !== (g ? g.id : "")) return null;
         const unread = s.id !== S.cur && s.seq > (S.seen[s.id] || 0);
